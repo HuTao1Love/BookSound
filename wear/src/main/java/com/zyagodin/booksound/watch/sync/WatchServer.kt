@@ -11,11 +11,9 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import com.zyagodin.booksound.api.ApiJson
 import com.zyagodin.booksound.api.ApiPaths
-import com.zyagodin.booksound.api.DeviceKind
 import com.zyagodin.booksound.api.LibraryEntryDto
 import com.zyagodin.booksound.api.WatchFileStatusDto
 import com.zyagodin.booksound.api.WatchProfileDto
-import com.zyagodin.booksound.api.WatchProfileMode
 import com.zyagodin.booksound.api.WatchServerLogin
 import com.zyagodin.booksound.api.toModel
 import com.zyagodin.booksound.core.model.BookId
@@ -58,9 +56,7 @@ data class ServerDownload(val bookId: String, val title: String, val progress: F
 }
 
 /**
- * The watch's own link to the BookSound server, over Wi-Fi or LTE. The watch signs in by itself (address, name and
- * SSO pairing code entered on the watch) or takes the phone's account: the phone hands over a login (the watch gets a device
- * of its own on the server). Positions saved here go to the server as well as to the phone, and books are downloaded
+ * The watch's own link to the BookSound server, over Wi-Fi or LTE. The phone provisions a separate watch device and tokens. Positions saved here go to the server as well as to the phone, and books are downloaded
  * from the server's library; a book the phone sends comes from the server too when the watch reaches it.
  */
 class WatchServer(
@@ -111,7 +107,7 @@ class WatchServer(
     private val incoming = File(context.filesDir, "incoming").apply { mkdirs() }
 
     /**
-     * A login from the phone; an empty message means the phone is signed out. A login of the watch's own stays: the
+     * A login from the phone; an empty message means the phone is signed out. A legacy standalone login stays: the
      * phone signing in or out doesn't touch it, unless the user asked the phone for its account.
      */
     @Synchronized
@@ -132,26 +128,6 @@ class WatchServer(
         viaPhone = true
         setSignedOutHere(false)
         setProfile(login.watchProfileId)
-        pull()
-    }
-
-    /** Signs in with the watch's own device on the server, without the phone. Throws with the server's reason. */
-    suspend fun signIn(url: String, code: String) {
-        val name = listOfNotNull(android.os.Build.MANUFACTURER.replaceFirstChar { it.uppercase() }, android.os.Build.MODEL).distinct().joinToString(" ")
-        onFastNetwork { networkClient ->
-            networkClient.login(url, code, name, DeviceKind.WATCH, settings.deviceId.value)
-            viaPhone = false
-            phoneAnswerUntil = 0L
-            setSignedOutHere(false)
-            val list = try {
-                networkClient.get(ApiPaths.WATCH_PROFILES, ListSerializer(WatchProfileDto.serializer()))
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                emptyList()
-            }
-            setProfile((list.firstOrNull { it.mode != WatchProfileMode.ON_DEMAND } ?: list.firstOrNull())?.id)
-        }
         pull()
     }
 

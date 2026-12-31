@@ -52,7 +52,15 @@ class Authentik(
     private val request: (HttpRequest) -> String = ::send,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
-    private data class Pending(val verifier: String, val nonce: String, val expires: Long)
+    internal data class Phone(val state: String, val challenge: String) {
+        init {
+            val token = Regex("[A-Za-z0-9_-]{43}")
+            require(token.matches(state) && token.matches(challenge))
+        }
+    }
+
+    internal data class Result(val identity: Identity, val phone: Phone?)
+    private data class Pending(val verifier: String, val nonce: String, val expires: Long, val phone: Phone?)
     private val pending = LinkedHashMap<String, Pending>()
     private val origin = URI(config.issuer)
     private val endpoints by lazy {
@@ -70,7 +78,7 @@ class Authentik(
 
     internal fun logout(raw: String) = tokens.logout(raw)
 
-    fun begin(bootstrap: Boolean = false, confirmation: String? = null): Pair<String, String> {
+    internal fun begin(bootstrap: Boolean = false, confirmation: String? = null, phone: Phone? = null): Pair<String, String> {
         if (bootstrap) {
             val expected = requireNotNull(config.confirmation)
             require(expected.length >= 32 && confirmation != null &&
@@ -85,17 +93,23 @@ class Authentik(
         synchronized(pending) {
             pending.values.removeIf { it.expires <= clock() }
             if (pending.size >= 4096) pending.remove(pending.keys.first())
-            pending[state] = Pending(verifier, nonce, clock() + 300_000)
+            pending[state] = Pending(verifier, nonce, clock() + 300_000, phone)
         }
         return state to ("$endpoint?" + form("client_id" to config.clientId, "redirect_uri" to config.callback,
             "response_type" to "code", "scope" to "openid profile", "state" to state, "nonce" to nonce,
             "code_challenge_method" to "S256", "code_challenge" to challenge))
     }
 
-    internal fun finish(cookie: String?, state: String?, code: String?): Identity {
-        require(state != null && cookie != null && sameSecret(cookie, state) && !code.isNullOrBlank())
+    /** Only a matching browser cookie and OIDC state can select an app error destination. */
+    internal fun phoneState(cookie: String?, state: String?): String? {
+        if (state == null || cookie == null || !sameSecret(cookie, state)) return null
+        return synchronized(pending) { pending[state]?.phone?.state }
+    }
+
+    internal fun finish(cookie: String?, state: String?, code: String?): Result {
+        require(state != null && cookie != null && sameSecret(cookie, state))
         val flow = requireNotNull(synchronized(pending) { pending.remove(state) })
-        require(flow.expires > clock())
+        require(flow.expires > clock() && !code.isNullOrBlank())
         val body = form("grant_type" to "authorization_code", "code" to code, "redirect_uri" to config.callback,
             "client_id" to config.clientId, "client_secret" to config.secret, "code_verifier" to flow.verifier)
         val response = fetch(builder(endpoints.getValue("token")).header("Content-Type", "application/x-www-form-urlencoded")
@@ -104,7 +118,7 @@ class Authentik(
         val identity = tokens.identity(response.string("id_token"), flow.nonce)
         val subject = fetch(builder(endpoints.getValue("userinfo")).header("Authorization", "Bearer $token")).string("sub")
         require(subject == identity.subject)
-        return identity
+        return Result(identity, flow.phone)
     }
 
     private fun builder(uri: URI) = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(10)).header("Accept", "application/json")

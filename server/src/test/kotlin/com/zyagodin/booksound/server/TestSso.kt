@@ -10,6 +10,10 @@ import java.net.http.HttpResponse
 import java.util.concurrent.Flow
 import java.nio.ByteBuffer
 
+// RFC 7636 Appendix B
+internal const val verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+internal const val challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+
 internal val testConfig = SsoConfig("https://id.test/application/o/books/", "https://books.test", "client", "secret",
     "subject-1", null, "test-owner-confirmation-only-for-tests")
 internal val signingKey by lazy { RsaJwkGenerator.generateJwk(2048).apply { keyId = "test" } }

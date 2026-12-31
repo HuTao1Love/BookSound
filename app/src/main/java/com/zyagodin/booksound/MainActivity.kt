@@ -72,6 +72,7 @@ class MainActivity : ComponentActivity() {
             // A magnet link or a .torrent file opened from another app: offered in the "Add torrent" dialog.
             Intent.ACTION_VIEW -> intent.data?.let { uri ->
                 when (uri.scheme) {
+                    "com.zyagodin.booksound" -> container.server.finishPhoneLogin(uri.toString())
                     "magnet" -> actions.trySend(TORRENT_LINK_PREFIX + uri)
                     "content" -> actions.trySend(TORRENT_FILE_PREFIX + uri)
                     else -> Unit

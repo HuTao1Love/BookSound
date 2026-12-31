@@ -21,7 +21,7 @@ class AuthServiceTest {
     fun `optional claims tolerate null or blank but reject wrong types and missing logout target`() {
         val provider = testSso(change = { it.replace(""""sid":"browser"""", """"sid":null,"azp":" """") })
         val (state, url) = provider.begin()
-        assertNull(provider.finish(state, state, nonce(url)).sid)
+        assertNull(provider.finish(state, state, nonce(url)).identity.sid)
         assertEquals("browser", provider.logout(logoutToken(target = """"sub":null,"sid":"browser"""")).sid)
         for (invalid in listOf(""""sub":null,"sid":" """", """"sub":42,"sid":"browser""""))
             assertTrue(runCatching { provider.logout(logoutToken(target = invalid)) }.isFailure)
@@ -34,7 +34,7 @@ class AuthServiceTest {
         repeat(4095) { provider.begin() }
         val last = provider.begin()
         assertTrue(runCatching { provider.finish(first.first, first.first, nonce(first.second)) }.isFailure)
-        assertEquals("subject-1", provider.finish(last.first, last.first, nonce(last.second)).subject)
+        assertEquals("subject-1", provider.finish(last.first, last.first, nonce(last.second)).identity.subject)
     }
 
     @Test
@@ -151,7 +151,7 @@ class AuthServiceTest {
         val sso = testSso { now }
         val (state, url) = sso.begin()
         assertTrue(runCatching { sso.finish("other", state, "abc") }.isFailure)
-        assertEquals("subject-1", sso.finish(state, state, nonce(url)).subject)
+        assertEquals("subject-1", sso.finish(state, state, nonce(url)).identity.subject)
         assertTrue(runCatching { sso.finish(state, state, "abc") }.isFailure)
         val expired = sso.begin().first
         now += 300_000
@@ -188,28 +188,32 @@ class AuthServiceTest {
     }
 
     @Test
-    fun `pairing requires a live web session, expires and is single use`() {
+    fun `phone exchange is bound to the verifier, single use and revocable before redemption`() {
         val dir = Files.createTempDirectory("auth").toFile()
         var now = 0L
         try {
             Database(File(dir, "db")).use { db ->
                 val auth = AuthService(db) { now }
                 auth.init(testConfig)
-                auth.signIn(testConfig, Identity("subject-1", null), "Web")
+                val who = Identity("subject-1", "phone-session")
+                auth.signIn(testConfig, who.copy(sid = "web"), "Web")
                 val user = auth.users().single()
-                val token = auth.issueSession(auth.createDevice(user.id, "browser", DeviceKind.WEB, null))
-                val web = auth.authenticate(token, true)!!
-                assertNull(auth.authenticate(token, false))
-                fun pair(code: String) = auth.pair(code, "watch", DeviceKind.WATCH, null)
-                val first = auth.pairingCode(web)
-                assertEquals(user, pair(first).user)
-                assertTrue(runCatching { pair(first) }.isFailure)
-                val expired = auth.pairingCode(web)
-                now += 300_000
-                assertTrue(runCatching { pair(expired) }.isFailure)
-                val revoked = auth.pairingCode(web)
-                auth.logout(web)
-                assertTrue(runCatching { pair(revoked) }.isFailure)
+                val phone = com.zyagodin.booksound.server.auth.Authentik.Phone("a".repeat(43), challenge)
+                fun grant() = auth.phoneCode(testConfig.issuer, who, phone)
+                fun exchange(code: String, proof: String = verifier) =
+                    auth.exchangePhone(com.zyagodin.booksound.api.PhoneExchangeRequest(code, proof, "Pixel"))
+                val first = grant()
+                assertTrue(runCatching { exchange(first, "b".repeat(43)) }.isFailure)
+                val login = exchange(first)
+                assertEquals(user, login.user)
+                assertTrue(runCatching { exchange(first) }.isFailure)
+                val expired = grant()
+                now += 60_000
+                assertTrue(runCatching { exchange(expired) }.isFailure)
+                val revoked = grant()
+                auth.backchannel(testConfig.issuer, com.zyagodin.booksound.server.auth.Logout(null, who.sid, "event"))
+                assertTrue(runCatching { exchange(revoked) }.isFailure)
+                assertNull(auth.authenticate(login.accessToken, false))
             }
         } finally {
             dir.deleteRecursively()

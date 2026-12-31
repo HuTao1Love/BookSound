@@ -46,13 +46,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.zyagodin.booksound.R
 import com.zyagodin.booksound.api.WatchProfileDto
 import com.zyagodin.booksound.server.ServerTransfer
-import com.zyagodin.booksound.shared.server.ServerException
 import com.zyagodin.booksound.ui.AppNavigator
 import com.zyagodin.booksound.ui.components.SectionHeader
 import com.zyagodin.booksound.ui.navigation.appContainer
@@ -60,7 +58,6 @@ import com.zyagodin.booksound.ui.theme.Radii
 import com.zyagodin.booksound.ui.theme.Spacing
 import com.zyagodin.booksound.util.formatSize
 import kotlinx.coroutines.launch
-import java.io.IOException
 
 /** The optional BookSound server: account, what goes to the server and the watch, and the server's books. */
 @Composable
@@ -103,19 +100,7 @@ fun ServerScreen(navigator: AppNavigator) {
                 Column(Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
                     val current = account
                     if (current == null) {
-                        SignInForm { url, code, onResult ->
-                            scope.launch {
-                                val error = try {
-                                    server.signIn(url, code)
-                                    null
-                                } catch (e: ServerException) {
-                                    if (e.status == 401) context.getString(R.string.server_wrong_code) else e.message
-                                } catch (e: IOException) {
-                                    context.getString(R.string.server_unreachable, e.message ?: "")
-                                }
-                                onResult(error)
-                            }
-                        }
+                        SignInForm(server::beginPhoneLogin)
                         Text(stringResource(R.string.server_about), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = Spacing.lg))
                     } else {
                         Card {
@@ -199,30 +184,31 @@ private fun Card(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun SignInForm(onSignIn: (String, String, (String?) -> Unit) -> Unit) {
-    var url by remember { mutableStateOf("") }
-    var code by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+private fun SignInForm(begin: (String) -> String) {
+    val context = LocalContext.current
+    var url by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var error by remember { mutableStateOf<Int?>(null) }
     Card {
         Column(Modifier.padding(Spacing.lg), verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-            Text(stringResource(R.string.server_sign_in), style = MaterialTheme.typography.titleMedium)
-            OutlinedTextField(url, { url = it }, label = { Text(stringResource(R.string.server_address)) }, placeholder = { Text("books.example.com") },
-                singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(code, { code = it }, label = { Text(stringResource(R.string.server_code)) }, singleLine = true,
-                visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), modifier = Modifier.fillMaxWidth())
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            OutlinedTextField(url, { url = it; error = null }, label = { Text(stringResource(R.string.server_address)) },
+                placeholder = { Text("books.example.com") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
+            error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
             Button(
                 onClick = {
-                    busy = true
-                    error = null
-                    onSignIn(url, code) { result ->
-                        busy = false
-                        error = result
-                        if (result == null) code = ""
+                    try {
+                        val uri = android.net.Uri.parse(begin(url))
+                        // A null Custom Tabs session requests the browser UI with ordinary ACTION_VIEW as fallback.
+                        val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, uri)
+                        intent.putExtras(android.os.Bundle().apply { putBinder("android.support.customtabs.extra.SESSION", null) })
+                        context.startActivity(intent)
+                    } catch (_: IllegalArgumentException) {
+                        error = R.string.server_invalid_address
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        error = R.string.server_sso_failed
                     }
                 },
-                enabled = !busy && url.isNotBlank() && code.isNotEmpty(),
+                enabled = url.isNotBlank(),
             ) { Text(stringResource(R.string.server_sign_in)) }
         }
     }

@@ -14,15 +14,6 @@ export interface ErrorDto {
   message?: string | null;
 }
 
-export interface PairRequest {
-  code: string;
-  deviceName: string;
-  deviceKind: DeviceKind;
-  deviceId?: string | null;
-}
-
-export type DeviceKind = "PHONE" | "WATCH" | "WEB";
-
 export interface TokenResponse {
   accessToken: string;
   accessExpiresAt: number;
@@ -54,6 +45,8 @@ export interface DeviceDto {
   lastSeenAt?: number | null;
   current: boolean;
 }
+
+export type DeviceKind = "PHONE" | "WATCH" | "WEB";
 
 export interface WatchDeviceRequest {
   deviceName: string;

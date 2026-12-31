@@ -20,8 +20,9 @@ val ApiJson = Json {
 
 object ApiPaths {
     const val STATUS = "/api/status"
-    const val PAIR = "/api/auth/pair"
-    const val PAIR_CODE = "/api/auth/pair-code"
+    const val PHONE_START = "/api/auth/phone"
+    const val PHONE_EXCHANGE = "/api/auth/phone/exchange"
+    const val PHONE_CALLBACK = "com.zyagodin.booksound:/oauth2redirect"
     const val REFRESH = "/api/auth/refresh"
     const val LOGOUT = "/api/auth/logout"
     const val ME = "/api/auth/me"
@@ -103,10 +104,10 @@ enum class DeviceKind { PHONE, WATCH, WEB }
 data class UserDto(val id: String, val name: String, val isAdmin: Boolean)
 
 @Serializable
-data class PairRequest(
+data class PhoneExchangeRequest(
     val code: String,
+    val verifier: String,
     val deviceName: String,
-    val deviceKind: DeviceKind,
     /** The device's sync id, used as `updatedBy` in its changes; the server makes one when absent. */
     val deviceId: String? = null,
 )

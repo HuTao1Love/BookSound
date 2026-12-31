@@ -18,7 +18,7 @@ data class ServerAccount(
 )
 
 /**
- * Keeps the account in the app's private storage. Only tokens are kept, never the pairing code; signing out
+ * Keeps the account in the app's private storage. Signing out
  * or the server revoking the device clears it.
  */
 class ServerAccountStore(context: Context) {

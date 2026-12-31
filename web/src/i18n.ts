@@ -64,7 +64,6 @@ const en = {
   account: {
     logoutFailed: "Could not sign out. Your session may still be active. Please try again.",
     devices: "Signed-in devices", thisDevice: "this device", signOut: "Sign out", revoke: "Sign out device",
-    pair: "Connect a device", generateCode: "Get a code", pairHint: "Enter the code on your phone or watch within 5 minutes. Never share it.",
     lastSeen: "Last seen {{when}}",
     kind: { PHONE: "Phone", WATCH: "Watch", WEB: "Browser" },
     admin: "Administrator", user: "Listener", profile: "Profile",
@@ -151,7 +150,6 @@ const ru: typeof en = {
   account: {
     logoutFailed: "Не удалось выйти. Сессия может оставаться активной. Повтори попытку.",
     devices: "Устройства", thisDevice: "это устройство", signOut: "Выйти", revoke: "Отключить устройство",
-    pair: "Подключить устройство", generateCode: "Получить код", pairHint: "Введите код на телефоне или часах в течение 5 минут. Никому его не сообщайте.",
     lastSeen: "Был(о) в сети {{when}}",
     kind: { PHONE: "Телефон", WATCH: "Часы", WEB: "Браузер" },
     admin: "Администратор", user: "Слушатель", profile: "Профиль",
