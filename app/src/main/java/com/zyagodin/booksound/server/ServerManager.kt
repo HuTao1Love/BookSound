@@ -203,43 +203,70 @@ class ServerManager(
 
     // This private preference file is excluded from backup and device transfer. Survives process death in the browser.
     private val pending = context.getSharedPreferences("server_account", Context.MODE_PRIVATE)
-    private var exchanging = false
+    private val loginGate = PhoneLoginGate()
+    val exchanging: StateFlow<Boolean> = loginGate.exchanging
 
-    @Synchronized
-    fun beginPhoneLogin(input: String): String {
-        require(!exchanging && accounts.current == null)
-        val flow = PhoneLogin.start(input, System.currentTimeMillis())
-        pending.edit().putString("sso_origin", flow.origin).putString("sso_state", flow.state)
-            .putString("sso_verifier", flow.verifier).putLong("sso_started", flow.started).apply()
-        return flow.browserUrl
+    init {
+        scope.launch(Dispatchers.IO) {
+            synchronized(pending) {
+                if (pending.contains("sso_started") && !PhoneLogin.isFresh(pending.getLong("sso_started", 0), System.currentTimeMillis())) {
+                    clearPending()
+                }
+            }
+        }
     }
 
-    @Synchronized
-    fun finishPhoneLogin(callback: String) {
-        if (exchanging || accounts.current != null) return
+    private fun clearPending() = pending.edit()
+        .remove("sso_origin").remove("sso_state").remove("sso_verifier").remove("sso_started").commit()
+
+    suspend fun beginPhoneLogin(input: String): String = checkNotNull(loginGate.runIfIdle {
+        check(accounts.current == null)
+        withContext(Dispatchers.IO) {
+            val flow = PhoneLogin.start(input, System.currentTimeMillis())
+            synchronized(pending) {
+                val saved = pending.edit().putString("sso_origin", flow.origin).putString("sso_state", flow.state)
+                    .putString("sso_verifier", flow.verifier).putLong("sso_started", flow.started).commit()
+                if (!saved) {
+                    clearPending()
+                    throw IOException("Could not save SSO state")
+                }
+            }
+            flow.browserUrl
+        }
+    })
+
+    private fun takePending(callback: String): PhoneLogin? = synchronized(pending) {
+        val started = pending.getLong("sso_started", 0)
+        if (!PhoneLogin.isFresh(started, System.currentTimeMillis())) {
+            clearPending()
+            return null
+        }
         val flow = PhoneLogin(
-            pending.getString("sso_origin", null) ?: return,
-            pending.getString("sso_state", null) ?: return,
-            pending.getString("sso_verifier", null) ?: return,
-            pending.getLong("sso_started", 0),
+            pending.getString("sso_origin", null) ?: return null,
+            pending.getString("sso_state", null) ?: return null,
+            pending.getString("sso_verifier", null) ?: return null,
+            started,
         )
-        if (!callback.startsWith("${ApiPaths.PHONE_CALLBACK}?state=${flow.state}&")) return
-        pending.edit().remove("sso_origin").remove("sso_state").remove("sso_verifier").remove("sso_started").apply()
-        val code = flow.code(callback, System.currentTimeMillis())
-        exchanging = true
-        scope.launch {
+        if (!flow.matches(callback)) return null
+        check(clearPending())
+        flow
+    }
+
+    fun finishPhoneLogin(callback: String) {
+        scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             try {
-                requireNotNull(code)
-                signIn(flow, code)
-            } catch (e: kotlinx.coroutines.CancellationException) {
+                loginGate.runIfIdle {
+                    if (accounts.current != null) return@runIfIdle
+                    val flow = withContext(Dispatchers.IO) { takePending(callback) } ?: return@runIfIdle
+                    signIn(flow, requireNotNull(flow.code(callback, System.currentTimeMillis())))
+                }
+            } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 withContext(Dispatchers.Main) {
                     android.widget.Toast.makeText(context, com.zyagodin.booksound.R.string.server_sso_failed,
                         android.widget.Toast.LENGTH_LONG).show()
                 }
-            } finally {
-                synchronized(this@ServerManager) { exchanging = false }
             }
         }
     }

@@ -35,6 +35,23 @@ import kotlinx.coroutines.withContext
 @kotlinx.serialization.Serializable
 private data class SsoStartRequest(val confirmation: String? = null)
 
+private suspend inline fun <reified T : Any> ApplicationCall.receiveAuthJson(empty: T? = null): T? {
+    val bytes = try {
+        receiveLimited(4096)
+    } catch (_: com.zyagodin.booksound.server.library.LibraryException) {
+        respond(HttpStatusCode.PayloadTooLarge, com.zyagodin.booksound.api.ErrorDto(ErrorCodes.BAD_REQUEST))
+        return null
+    }
+    if (bytes.isEmpty() && empty != null) return empty
+    return try {
+        kotlinx.serialization.json.Json.decodeFromString<T>(bytes.decodeToString(throwOnInvalidSequence = true))
+    } catch (_: IllegalArgumentException) {
+        throw AuthException(ErrorCodes.BAD_REQUEST)
+    } catch (_: java.nio.charset.CharacterCodingException) {
+        throw AuthException(ErrorCodes.BAD_REQUEST)
+    }
+}
+
 // Exception messages may contain raw HTTP responses, authorization codes or token payloads.
 private suspend fun <T> ApplicationCall.oidc(stage: String, block: () -> T): T? = try {
     io(block)
@@ -61,19 +78,7 @@ fun Route.authRoutes(ctx: ServerContext) {
     rateLimit(LOGIN_LIMIT) {
         post("/api/auth/sso") {
             if (call.request.headers[ApiPaths.CSRF_HEADER] == null) throw AuthException(ErrorCodes.FORBIDDEN)
-            val bytes = try {
-                call.receiveLimited(4096)
-            } catch (_: com.zyagodin.booksound.server.library.LibraryException) {
-                return@post call.respond(HttpStatusCode.PayloadTooLarge, com.zyagodin.booksound.api.ErrorDto(ErrorCodes.BAD_REQUEST))
-            }
-            val body = try {
-                if (bytes.isEmpty()) SsoStartRequest()
-                else kotlinx.serialization.json.Json.decodeFromString<SsoStartRequest>(bytes.decodeToString(throwOnInvalidSequence = true))
-            } catch (_: IllegalArgumentException) {
-                throw AuthException(ErrorCodes.BAD_REQUEST)
-            } catch (_: java.nio.charset.CharacterCodingException) {
-                throw AuthException(ErrorCodes.BAD_REQUEST)
-            }
+            val body = call.receiveAuthJson(SsoStartRequest()) ?: return@post
             val start = call.oidc("start") { ctx.sso.begin(auth.setupRequired, body.confirmation) }
                 ?: throw AuthException(ErrorCodes.FORBIDDEN)
             call.setState(start.first)
@@ -137,11 +142,7 @@ fun Route.authRoutes(ctx: ServerContext) {
         post(ApiPaths.PHONE_EXCHANGE) {
             call.response.headers.append("Cache-Control", "no-store")
             if (!call.request.contentType().match(ContentType.Application.Json)) throw AuthException(ErrorCodes.BAD_REQUEST)
-            val body = try {
-                kotlinx.serialization.json.Json.decodeFromString<PhoneExchangeRequest>(call.receiveLimited(4096).decodeToString())
-            } catch (_: IllegalArgumentException) {
-                throw AuthException(ErrorCodes.BAD_REQUEST)
-            }
+            val body = call.receiveAuthJson<PhoneExchangeRequest>() ?: return@post
             call.respond(io { auth.exchangePhone(body) })
         }
 

@@ -210,6 +210,17 @@ class AuthServiceTest {
                 val expired = grant()
                 now += 60_000
                 assertTrue(runCatching { exchange(expired) }.isFailure)
+                // A backwards clock adjustment must not resurrect an already rejected grant.
+                now--
+                assertTrue(runCatching { exchange(expired) }.isFailure)
+                val concurrent = grant()
+                val pool = java.util.concurrent.Executors.newFixedThreadPool(2)
+                try {
+                    val results = List(2) { pool.submit<Boolean> { runCatching { exchange(concurrent) }.isSuccess } }
+                    assertEquals(1, results.count { it.get(5, java.util.concurrent.TimeUnit.SECONDS) })
+                } finally {
+                    pool.shutdownNow()
+                }
                 val revoked = grant()
                 auth.backchannel(testConfig.issuer, com.zyagodin.booksound.server.auth.Logout(null, who.sid, "event"))
                 assertTrue(runCatching { exchange(revoked) }.isFailure)

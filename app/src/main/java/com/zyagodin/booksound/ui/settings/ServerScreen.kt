@@ -65,6 +65,7 @@ fun ServerScreen(navigator: AppNavigator) {
     val container = appContainer()
     val server = container.server
     val account by server.account.collectAsStateWithLifecycle()
+    val exchanging by server.exchanging.collectAsStateWithLifecycle()
     val reachable by server.reachable.collectAsStateWithLifecycle()
     val info by server.info.collectAsStateWithLifecycle()
     val settings by container.settings.state.collectAsStateWithLifecycle()
@@ -100,7 +101,7 @@ fun ServerScreen(navigator: AppNavigator) {
                 Column(Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
                     val current = account
                     if (current == null) {
-                        SignInForm(server::beginPhoneLogin)
+                        SignInForm(exchanging, server::beginPhoneLogin)
                         Text(stringResource(R.string.server_about), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = Spacing.lg))
                     } else {
                         Card {
@@ -184,32 +185,51 @@ private fun Card(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun SignInForm(begin: (String) -> String) {
+private fun SignInForm(exchanging: Boolean, begin: suspend (String) -> String) {
+    val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var url by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     var error by remember { mutableStateOf<Int?>(null) }
     Card {
         Column(Modifier.padding(Spacing.lg), verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
             OutlinedTextField(url, { url = it; error = null }, label = { Text(stringResource(R.string.server_address)) },
-                placeholder = { Text("books.example.com") }, singleLine = true,
+                enabled = !exchanging, placeholder = { Text("books.example.com") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
             error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
             Button(
                 onClick = {
-                    try {
-                        val uri = android.net.Uri.parse(begin(url))
+                    error = null
+                    scope.launch {
+                        val target = try {
+                            begin(url)
+                        } catch (_: IllegalArgumentException) {
+                            error = R.string.server_invalid_address
+                            return@launch
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (_: IllegalStateException) {
+                            // A callback or a previous tap already started the exchange.
+                            return@launch
+                        } catch (_: java.io.IOException) {
+                            error = R.string.server_sso_failed
+                            return@launch
+                        }
+                        val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(target))
+                            .addCategory(android.content.Intent.CATEGORY_BROWSABLE)
                         // A null Custom Tabs session requests the browser UI with ordinary ACTION_VIEW as fallback.
-                        val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, uri)
                         intent.putExtras(android.os.Bundle().apply { putBinder("android.support.customtabs.extra.SESSION", null) })
-                        context.startActivity(intent)
-                    } catch (_: IllegalArgumentException) {
-                        error = R.string.server_invalid_address
-                    } catch (_: android.content.ActivityNotFoundException) {
-                        error = R.string.server_sso_failed
+                        try {
+                            context.startActivity(intent)
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            error = R.string.server_sso_failed
+                        }
                     }
                 },
-                enabled = url.isNotBlank(),
-            ) { Text(stringResource(R.string.server_sign_in)) }
+                enabled = !exchanging && url.isNotBlank(),
+            ) {
+                if (exchanging) androidx.compose.material3.CircularProgressIndicator()
+                else Text(stringResource(R.string.server_sign_in))
+            }
         }
     }
 }

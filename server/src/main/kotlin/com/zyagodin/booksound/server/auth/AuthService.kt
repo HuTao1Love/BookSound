@@ -86,7 +86,7 @@ class AuthService(private val db: Database, private val clock: () -> Long = Syst
         if (queryOne("SELECT 1 FROM users WHERE id = ?", userId) { 1 } == null) throw AuthException("not_found")
         update("UPDATE devices SET revoked_at = ?, previous_refresh_hash = NULL WHERE user_id = ? AND revoked_at IS NULL", clock(), userId)
         update("DELETE FROM tokens WHERE device_id IN (SELECT id FROM devices WHERE user_id = ?)", userId)
-        grants.values.removeIf { it.userId == userId }
+        synchronized(grants) { grants.values.removeIf { it.userId == userId } }
         invalidateCache()
         Unit
     }
@@ -101,7 +101,9 @@ class AuthService(private val db: Database, private val clock: () -> Long = Syst
         } else {
             queryOne("SELECT u.id FROM users u JOIN devices d ON u.id = d.user_id WHERE u.issuer = ? AND d.oidc_sid = ?",
                 issuer, message.sid) { it.getString(1) }
-                ?: grants.values.firstOrNull { it.issuer == issuer && it.identity.sid == message.sid }?.userId
+                ?: synchronized(grants) {
+                    grants.values.firstOrNull { it.issuer == issuer && it.identity.sid == message.sid }?.userId
+                }
         }
         if (id != null) revokeAll(id)
     }
@@ -164,7 +166,7 @@ class AuthService(private val db: Database, private val clock: () -> Long = Syst
         if (admins == listOf(userId)) throw AuthException("conflict", "The last admin can't be removed")
     }
 
-    // All grant operations share the database transaction lock with revocation and back-channel logout.
+    // Always take the database transaction lock before the grants lock, including during revocation.
     private data class Grant(
         val userId: String, val issuer: String, val identity: Identity, val challenge: String, val expires: Long,
     )
@@ -173,21 +175,30 @@ class AuthService(private val db: Database, private val clock: () -> Long = Syst
     internal fun phoneCode(issuer: String, identity: Identity, phone: Authentik.Phone): String = db.tx {
         val user = this@AuthService.identity(issuer, identity.subject)
         val now = clock()
-        grants.values.removeIf { it.expires <= now }
-        if (grants.size >= 4096) grants.remove(grants.keys.first())
         val code = Secrets.token()
-        grants[Secrets.tokenHash(code)] = Grant(user.id, issuer, identity, phone.challenge, now + 60_000)
+        synchronized(grants) {
+            grants.values.removeIf { it.expires <= now }
+            if (grants.size >= 4096) grants.remove(grants.keys.first())
+            grants[Secrets.tokenHash(code)] = Grant(user.id, issuer, identity, phone.challenge, now + 60_000)
+        }
         code
     }
 
     internal fun exchangePhone(body: PhoneExchangeRequest): TokenResponse = db.tx {
         if (body.code.length != 43 || body.verifier.length != 43) throw AuthException("invalid_credentials")
         val hash = Secrets.tokenHash(body.code)
-        val grant = grants[hash] ?: throw AuthException("invalid_credentials")
         val challenge = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
-            java.security.MessageDigest.getInstance("SHA-256").digest(body.verifier.toByteArray()))
-        if (grant.expires <= clock() || !sameSecret(grant.challenge, challenge)) throw AuthException("invalid_credentials")
-        grants.remove(hash)
+            java.security.MessageDigest.getInstance("SHA-256").digest(body.verifier.toByteArray(Charsets.UTF_8)))
+        val grant = synchronized(grants) {
+            val current = grants[hash] ?: throw AuthException("invalid_credentials")
+            if (current.expires <= clock()) {
+                grants.remove(hash)
+                throw AuthException("invalid_credentials")
+            }
+            if (!sameSecret(current.challenge, challenge)) throw AuthException("invalid_credentials")
+            grants.remove(hash)
+            current
+        }
         val user = identity(grant.issuer, grant.identity.subject)
         if (user.id != grant.userId) throw AuthException("invalid_credentials")
         val device = createDevice(user.id, body.deviceName, DeviceKind.PHONE, body.deviceId)

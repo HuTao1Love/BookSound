@@ -270,6 +270,21 @@ class ServerTest {
     }
 
     @Test
+    fun `phone exchange enforces byte limit and strict UTF-8 before checking credentials`() = server {
+        suspend fun exchange(bytes: ByteArray) = client.post(ApiPaths.PHONE_EXCHANGE) {
+            contentType(ContentType.Application.Json)
+            setBody(bytes)
+        }.status
+        val prefix = """{"code":"${"a".repeat(43)}","verifier":"$verifier","deviceName":"""".toByteArray()
+        val suffix = "\"}".toByteArray()
+        val valid = prefix + "Pixel".toByteArray() + suffix
+        assertEquals(HttpStatusCode.Unauthorized, exchange(valid + ByteArray(4096 - valid.size) { 32 }))
+        assertEquals(HttpStatusCode.PayloadTooLarge, exchange(valid + ByteArray(4097 - valid.size) { 32 }))
+        assertEquals(HttpStatusCode.BadRequest, exchange(prefix + byteArrayOf(0xc3.toByte()) + suffix))
+        assertEquals(HttpStatusCode.BadRequest, exchange(byteArrayOf()))
+    }
+
+    @Test
     fun `cancelled phone login returns to the fixed app callback and consumes state`() = server {
         webLogin()
         val browser = createClient { followRedirects = false }
