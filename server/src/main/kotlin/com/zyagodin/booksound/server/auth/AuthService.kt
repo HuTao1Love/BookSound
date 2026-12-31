@@ -28,9 +28,15 @@ class AuthException(val code: String, message: String? = null) : Exception(messa
 class AuthService(private val db: Database, private val clock: () -> Long = System::currentTimeMillis) {
     private val log = LoggerFactory.getLogger(AuthService::class.java)
 
-    private data class Cached(val principal: Principal, val expiresAt: Long, val checkedAt: Long)
+    private data class Cached(val principal: Principal, val expiresAt: Long, val checkedAt: Long, val epoch: Long)
 
     private val cache = ConcurrentHashMap<String, Cached>()
+    private val epoch = java.util.concurrent.atomic.AtomicLong()
+
+    private fun invalidateCache() {
+        epoch.incrementAndGet()
+        cache.clear()
+    }
 
     val setupRequired: Boolean get() = db.tx {
         queryOne("SELECT 1 FROM users WHERE subject IS NOT NULL LIMIT 1") { true } != true
@@ -47,7 +53,7 @@ class AuthService(private val db: Database, private val clock: () -> Long = Syst
             require((config.confirmation?.length ?: 0) >= 32) { "Set a random BOOKSOUND_ADMIN_CONFIRMATION (32+ characters)" }
             if (existing.isNotEmpty()) existing.admin(config)
         }
-        cache.clear()
+        invalidateCache()
     }
 
     private fun List<UserDto>.admin(config: SsoConfig) = requireNotNull(singleOrNull {
@@ -67,7 +73,7 @@ class AuthService(private val db: Database, private val clock: () -> Long = Syst
                 update("DELETE FROM tokens")
                 update("UPDATE devices SET revoked_at = ?, previous_refresh_hash = NULL WHERE revoked_at IS NULL", clock())
             }
-            cache.clear()
+            invalidateCache()
         }
         val user = this@AuthService.identity(config.issuer, identity.subject)
         val device = createDevice(user.id, browser, DeviceKind.WEB, null)
@@ -79,7 +85,7 @@ class AuthService(private val db: Database, private val clock: () -> Long = Syst
         if (queryOne("SELECT 1 FROM users WHERE id = ?", userId) { 1 } == null) throw AuthException("not_found")
         update("UPDATE devices SET revoked_at = ?, previous_refresh_hash = NULL WHERE user_id = ? AND revoked_at IS NULL", clock(), userId)
         update("DELETE FROM tokens WHERE device_id IN (SELECT id FROM devices WHERE user_id = ?)", userId)
-        cache.entries.removeIf { it.value.principal.userId == userId }
+        invalidateCache()
         Unit
     }
 
@@ -139,7 +145,7 @@ class AuthService(private val db: Database, private val clock: () -> Long = Syst
             if (isAdmin == null) throw AuthException("bad_request")
             if (update("UPDATE users SET is_admin = ? WHERE id = ?", isAdmin, id) == 0) throw AuthException("not_found")
         }
-        cache.clear()
+        invalidateCache()
     }
 
     fun deleteUser(id: String) {
@@ -147,7 +153,7 @@ class AuthService(private val db: Database, private val clock: () -> Long = Syst
             requireAnotherAdmin(id)
             update("DELETE FROM users WHERE id = ?", id)
         }
-        cache.clear()
+        invalidateCache()
     }
 
     private fun Tx.requireAnotherAdmin(userId: String) {
@@ -207,7 +213,7 @@ class AuthService(private val db: Database, private val clock: () -> Long = Syst
             update("INSERT INTO tokens (hash, device_id, kind, expires_at) VALUES (?, ?, 'ACCESS', ?)", Secrets.tokenHash(access), deviceId, expires)
             update("INSERT INTO tokens (hash, device_id, kind, expires_at) VALUES (?, ?, 'REFRESH', ?)", Secrets.tokenHash(refresh), deviceId, clock() + REFRESH_TTL_MS)
         }
-        cache.entries.removeIf { it.value.principal.deviceId == deviceId }
+        invalidateCache()
         return TokenResponse(access, expires, refresh, deviceId, user)
     }
 
@@ -263,8 +269,9 @@ class AuthService(private val db: Database, private val clock: () -> Long = Syst
     fun authenticate(token: String, viaCookie: Boolean): Principal? = db.tx {
         val hash = Secrets.tokenHash(token)
         val now = clock()
+        val generation = epoch.get()
         cache[hash]?.let { c ->
-            if (c.principal.viaCookie == viaCookie && c.expiresAt > now && now - c.checkedAt < CACHE_MS) return@tx c.principal
+            if (c.epoch == generation && c.principal.viaCookie == viaCookie && c.expiresAt > now && now - c.checkedAt < CACHE_MS) return@tx c.principal
         }
         val kind = if (viaCookie) "SESSION" else "ACCESS"
         data class Row(val principal: Principal, val expiresAt: Long)
@@ -287,7 +294,8 @@ class AuthService(private val db: Database, private val clock: () -> Long = Syst
                 update("UPDATE tokens SET expires_at = ? WHERE hash = ?", expiresAt, hash)
             }
         }
-        cache[hash] = Cached(row.principal, expiresAt, now)
+        if (epoch.get() != generation) return@tx null
+        cache[hash] = Cached(row.principal, expiresAt, now, generation)
         row.principal
     }
 
@@ -322,7 +330,7 @@ class AuthService(private val db: Database, private val clock: () -> Long = Syst
             update("UPDATE devices SET revoked_at = ? WHERE id = ?", clock(), deviceId)
             update("DELETE FROM tokens WHERE device_id = ?", deviceId)
         }
-        cache.entries.removeIf { it.value.principal.deviceId == deviceId }
+        invalidateCache()
     }
 
     companion object {

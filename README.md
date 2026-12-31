@@ -183,10 +183,16 @@ or [`deploy/docker-compose.yml`](deploy/docker-compose.yml).
 and a `booksound` service; run again to update):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/HuTao1Love/BookSound/main/deploy/lxc/install.sh | sh
+# Set TAG to the published release tag you trust before running this.
+curl -fsSL "https://raw.githubusercontent.com/HuTao1Love/BookSound/${TAG:?set TAG}/deploy/lxc/install.sh" -o install.sh && sh install.sh
 ```
 
-Open the configured HTTPS address and sign in with authentik.
+The installer checks the latest server download against that release's `SHA256SUMS` before extracting it.
+This checks integrity and still requires trust in the release publisher. Local archives and explicit
+source builds are operator-supplied. The updater runs the installer bundled in the installed release.
+
+Open the configured HTTPS address and sign in with authentik. After upgrading from `bs_session`,
+sign in once more to set the new `__Host-bs_session` cookie.
 
 Settings are environment variables (`/etc/booksound.env` for LXC):
 
@@ -194,7 +200,7 @@ Settings are environment variables (`/etc/booksound.env` for LXC):
 |---|---|---|
 | `BOOKSOUND_DATA` | `/data` (Docker), `/var/lib/booksound` (LXC) | Library, database, covers, watch copies, downloads. |
 | `BOOKSOUND_PORT` | `8080` | Web app and API. |
-| `BOOKSOUND_TRUSTED_PROXIES` | none | Addresses allowed to pass the client address and scheme in `X-Forwarded-*` (the router). |
+| `BOOKSOUND_TRUSTED_PROXIES` | none | Addresses allowed to pass the client address and scheme in `X-Real-IP` and `X-Forwarded-*` (the router). |
 | `BOOKSOUND_TORRENTS` | on | `off` disables torrents. |
 | `BOOKSOUND_METADATA_SEARCH` | on | `off` stops looking book details up on audiobook sites and downloading books from knigavuhe.org (the server then fetches no outside pages). |
 | `BOOKSOUND_FFMPEG` | `ffmpeg` | Path to ffmpeg. |
@@ -221,7 +227,10 @@ Put a TLS-terminating reverse proxy in front of BookSound.
 1. Proxy your domain, e.g. `books.example.com`, to the server's address and port `8080` over HTTP, and leave
    the proxy's own authorization **off** (the apps can't pass it).
 2. Set `BOOKSOUND_TRUSTED_PROXIES` to the proxy's address, so the server sees the real client addresses
-   (for its login limits) and that requests came over HTTPS.
+   (for its login limits) and that requests came over HTTPS. Have the proxy overwrite `X-Real-IP`
+   with the actual client IP, or strip it and append that IP to `X-Forwarded-For`. Never pass through
+   a client-supplied `X-Real-IP`. With an HTTPS public URL, trusted proxy requests get HSTS even
+   when the router omits `X-Forwarded-Proto`.
 3. In the app and the browser use `https://books.example.com`.
 
 Without a proxy, open port 8080 only inside your network.

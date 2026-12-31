@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs or updates the BookSound server in a Debian/Ubuntu LXC container (or any systemd machine).
 #
-#   curl -fsSL https://raw.githubusercontent.com/HuTao1Love/BookSound/main/deploy/lxc/install.sh | sh
+#   sh install.sh                                     # use the script from a trusted release tag
 #   sh install.sh /path/to/booksound-server.tar.gz      # a local archive instead of the latest release
 #   sh install.sh --source claude/server                # build a branch from GitHub (needs ~2 GB RAM)
 #
@@ -12,7 +12,6 @@ set -eu
 REPO="HuTao1Love/BookSound"
 PREFIX=/opt/booksound
 DATA=/var/lib/booksound
-RAW_URL="https://raw.githubusercontent.com/$REPO/main/deploy/lxc"
 
 if [ "$(id -u)" -ne 0 ]; then
     echo "Run as root." >&2
@@ -78,8 +77,18 @@ elif [ -z "$ARCHIVE" ]; then
         echo "The latest release has no server archive." >&2
         exit 1
     fi
-    ARCHIVE="$TMP/server.tar.gz"
-    curl -fsSL -o "$ARCHIVE" "$URL"
+    NAME=${URL##*/}
+    case "$NAME" in
+        *[!A-Za-z0-9._+-]*) echo "Invalid archive name." >&2; exit 1 ;;
+    esac
+    ARCHIVE="$TMP/$NAME"
+    curl --proto '=https' -fsSL -o "$TMP/SHA256SUMS" "${URL%/*}/SHA256SUMS"
+    curl --proto '=https' -fsSL -o "$ARCHIVE" "$URL"
+    # Check only the selected asset. Never let a downloaded list select local paths.
+    awk -v file="$NAME" 'NF == 2 && $2 == file && length($1) == 64 && $1 ~ /^[a-fA-F0-9]+$/ {
+        print $1 "  " file; count++
+    } END { if (count != 1) exit 1 }' "$TMP/SHA256SUMS" > "$TMP/check"
+    (cd "$TMP" && sha256sum --strict -c check)
 fi
 
 echo "Installing to $PREFIX..."
@@ -89,30 +98,26 @@ if [ -z "$SOURCE" ] || [ ! -x "$SOURCE/bin/booksound-server" ]; then
     echo "Unexpected archive layout." >&2
     exit 1
 fi
+for file in booksound.service booksound-update.service booksound-update.path booksound-update.sh install.sh; do
+    test -f "$SOURCE/lxc/$file" || { echo "Missing lxc/$file" >&2; exit 1; }
+done
 systemctl stop booksound 2>/dev/null || true
 rm -rf "$PREFIX.new"
 cp -a "$SOURCE" "$PREFIX.new"
 rm -rf "$PREFIX"
 mv "$PREFIX.new" "$PREFIX"
 
-# The service, and the units that let the admin page install updates (booksound-update.*): from the built branch,
-# next to this script, or from GitHub when it was piped into sh.
-SCRIPT_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd || echo "")
 deploy_file() {
-    if [ -f "$TMP/src/deploy/lxc/$1" ]; then
-        cp "$TMP/src/deploy/lxc/$1" "$2"
-    elif [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/$1" ]; then
-        cp "$SCRIPT_DIR/$1" "$2"
-    else
-        curl -fsSL -o "$2" "$RAW_URL/$1"
-    fi
+    install -o root -g root -m 644 "$PREFIX/lxc/$1" "$2"
 }
 deploy_file booksound.service /etc/systemd/system/booksound.service
 deploy_file booksound-update.service /etc/systemd/system/booksound-update.service
 deploy_file booksound-update.path /etc/systemd/system/booksound-update.path
 mkdir -p /usr/local/lib/booksound
-deploy_file booksound-update.sh /usr/local/lib/booksound/update.sh
-chmod 755 /usr/local/lib/booksound/update.sh
+# Replace by rename so an update cannot truncate the running shell script.
+deploy_file booksound-update.sh /usr/local/lib/booksound/update.sh.new
+chmod 755 /usr/local/lib/booksound/update.sh.new
+mv -f /usr/local/lib/booksound/update.sh.new /usr/local/lib/booksound/update.sh
 mkdir -p "$DATA/update"
 chown booksound:booksound "$DATA/update"
 
@@ -132,8 +137,9 @@ systemctl daemon-reload
 systemctl enable booksound
 systemctl enable --now booksound-update.path
 echo
+chown root:root /etc/booksound.env
 chmod 600 /etc/booksound.env
-if grep -q '^BOOKSOUND_ISSUER=' /etc/booksound.env; then
+if grep -q '^BOOKSOUND_ISSUER=https://' /etc/booksound.env; then
     systemctl restart booksound
 else
     echo "Configure authentik in /etc/booksound.env (see README), then systemctl restart booksound."

@@ -104,9 +104,52 @@ class ServerTest {
         val callback = "/api/auth/callback?state=" + state.substringAfter('=') + "&code=" + nonce(url)
         val login = browser.get(callback) { header(HttpHeaders.Cookie, state) }
         assertEquals("/", login.headers[HttpHeaders.Location])
-        val cookie = login.headers.getAll(HttpHeaders.SetCookie)!!.first { it.startsWith("bs_session=") }
+        val cookie = login.headers.getAll(HttpHeaders.SetCookie)!!.first { it.startsWith("__Host-bs_session=") }
         assertTrue(cookie.contains("HttpOnly") && cookie.contains("Secure"))
         return cookie.substringBefore(';')
+    }
+
+    @Test
+    fun `trusted proxy prefers real IP and only falls back to the last XFF when absent`() {
+        val proxy = "192.168.100.1"
+        fun resolve(real: String?, xff: String, trusted: Boolean = true, https: Boolean = true) =
+            com.zyagodin.booksound.server.http.clientInfo(proxy, false, io.ktor.http.Headers.build {
+                real?.let { append("X-Real-IP", it) }
+                append("X-Forwarded-For", xff)
+            }, if (trusted) setOf(java.net.InetAddress.getByName(proxy)) else emptySet(), https)
+        val result = resolve("203.0.113.1", "192.0.2.3")
+        assertTrue(result.https)
+        assertEquals("203.0.113.1", result.address)
+        assertEquals("192.0.2.3", resolve(null, "203.0.113.1, 192.0.2.3").address)
+        assertEquals(resolve("2001:db8::1", ""), resolve(null, "2001:0db8:0:0:0:0:0:1"))
+        for (invalid in listOf("localhost", "127.1", "256.0.0.1", "1.2.3.4:80", "fe80::1%1", ""))
+            assertEquals(proxy, resolve(invalid, "192.0.2.3").address)
+        val direct = resolve("203.0.113.1", "192.0.2.3", trusted = false)
+        assertTrue(!direct.https && direct.address == proxy)
+        assertTrue(!resolve(null, "bad", https = false).https)
+    }
+
+    @Test
+    fun `backchannel has a separate rate limit and SSO accepts nullable confirmation after setup`() = server {
+        repeat(60) { assertEquals(HttpStatusCode.BadRequest, client.post("/api/auth/backchannel-logout").status) }
+        assertEquals(HttpStatusCode.TooManyRequests, client.post("/api/auth/backchannel-logout").status)
+        val session = webLogin()
+        suspend fun start(body: String) = client.post("/api/auth/sso") {
+            header(ApiPaths.CSRF_HEADER, "1")
+            contentType(ContentType.Application.Json)
+            setBody(body)
+        }.status
+        assertEquals(HttpStatusCode.OK, start(""))
+        assertEquals(HttpStatusCode.OK, start("""{"confirmation":null}"""))
+        assertEquals(HttpStatusCode.BadRequest, start("invalid"))
+        assertEquals(HttpStatusCode.PayloadTooLarge, start("{}".padEnd(4097)))
+        val logout = client.post(ApiPaths.LOGOUT) {
+            header(HttpHeaders.Cookie, session)
+            header(ApiPaths.CSRF_HEADER, "1")
+        }
+        val cleared = logout.headers[HttpHeaders.SetCookie]!!
+        assertTrue(cleared.startsWith("__Host-bs_session=") && "SameSite=Strict" in cleared && "Secure" in cleared)
+        assertEquals(HttpStatusCode.Unauthorized, client.get(ApiPaths.ME) { header(HttpHeaders.Cookie, session) }.status)
     }
 
     private suspend fun ApplicationTestBuilder.setupAndLogin(): TokenResponse {

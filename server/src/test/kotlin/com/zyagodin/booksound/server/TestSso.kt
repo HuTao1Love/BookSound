@@ -12,12 +12,12 @@ import java.nio.ByteBuffer
 
 internal val testConfig = SsoConfig("https://id.test/application/o/books/", "https://books.test", "client", "secret",
     "subject-1", null, "test-owner-confirmation-only-for-tests")
-private val signingKey by lazy { RsaJwkGenerator.generateJwk(2048).apply { keyId = "test" } }
+internal val signingKey by lazy { RsaJwkGenerator.generateJwk(2048).apply { keyId = "test" } }
 private val otherKey by lazy { RsaJwkGenerator.generateJwk(2048).apply { keyId = "test" } }
 
-internal fun signed(claims: String, wrongKey: Boolean = false): String = JsonWebSignature().apply {
+internal fun signed(claims: String, wrongKey: Boolean = false, kid: String = "test"): String = JsonWebSignature().apply {
     algorithmHeaderValue = "RS256"
-    keyIdHeaderValue = "test"
+    keyIdHeaderValue = kid
     key = if (wrongKey) otherKey.privateKey else signingKey.privateKey
     payload = claims
 }.compactSerialization

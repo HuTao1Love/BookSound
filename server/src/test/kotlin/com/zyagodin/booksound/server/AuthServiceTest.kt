@@ -18,6 +18,63 @@ import java.nio.file.Files
 class AuthServiceTest {
 
     @Test
+    fun `optional claims tolerate null or blank but reject wrong types and missing logout target`() {
+        val provider = testSso(change = { it.replace(""""sid":"browser"""", """"sid":null,"azp":" """") })
+        val (state, url) = provider.begin()
+        assertNull(provider.finish(state, state, nonce(url)).sid)
+        assertEquals("browser", provider.logout(logoutToken(target = """"sub":null,"sid":"browser"""")).sid)
+        for (invalid in listOf(""""sub":null,"sid":" """", """"sub":42,"sid":"browser""""))
+            assertTrue(runCatching { provider.logout(logoutToken(target = invalid)) }.isFailure)
+    }
+
+    @Test
+    fun `pending login eviction preserves new requests`() {
+        val provider = testSso { 0L }
+        val first = provider.begin()
+        repeat(4095) { provider.begin() }
+        val last = provider.begin()
+        assertTrue(runCatching { provider.finish(first.first, first.first, nonce(first.second)) }.isFailure)
+        assertEquals("subject-1", provider.finish(last.first, last.first, nonce(last.second)).subject)
+    }
+
+    @Test
+    fun `unknown key refresh is throttled and does not block cached signing keys`() {
+        var now = 1_000_000L
+        var calls = 0
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val tokens = com.zyagodin.booksound.server.auth.OidcTokens(testConfig, { now }) {
+            if (++calls > 1) {
+                started.countDown()
+                check(release.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            }
+            val key = signingKey.toJson(org.jose4j.jwk.JsonWebKey.OutputControlLevel.PUBLIC_ONLY)
+            """{"keys":[$key,{"kty":"oct","kid":"test","k":"AQID"}]}"""
+        }
+        val claims = """{"iss":"${testConfig.issuer}","aud":"client","sub":"ok","iat":1000,"exp":1300,"nonce":"abc"}"""
+        val valid = signed(claims)
+        val unknown = signed(claims, kid = "unknown")
+        assertEquals("ok", tokens.identity(valid, "abc").subject)
+        now += 59_999
+        assertTrue(runCatching { tokens.identity(unknown, "abc") }.isFailure)
+        assertEquals(1, calls)
+        now++
+        val executor = java.util.concurrent.Executors.newFixedThreadPool(2)
+        try {
+            val miss = executor.submit<Boolean> { runCatching { tokens.identity(unknown, "abc") }.isFailure }
+            assertTrue(started.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            val hit = executor.submit<String> { tokens.identity(valid, "abc").subject }
+            assertEquals("ok", hit.get(3, java.util.concurrent.TimeUnit.SECONDS))
+            release.countDown()
+            assertTrue(miss.get())
+            assertEquals(2, calls)
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
     fun `a replaced refresh token used after the grace window revokes the device`() {
         val dir = Files.createTempDirectory("auth").toFile()
         var now = 1_000_000L

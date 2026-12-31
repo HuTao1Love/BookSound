@@ -8,6 +8,8 @@ import com.zyagodin.booksound.server.auth.AuthException
 import com.zyagodin.booksound.server.auth.AuthService
 import com.zyagodin.booksound.server.auth.Principal
 import com.zyagodin.booksound.server.library.LibraryException
+import io.ktor.http.Headers
+import io.netty.util.NetUtil
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
@@ -44,7 +46,8 @@ import java.net.InetAddress
 import kotlin.time.Duration.Companion.minutes
 
 const val AUTH = "booksound"
-const val SESSION_COOKIE = "bs_session"
+const val SESSION_COOKIE = "__Host-bs_session"
+val BACKCHANNEL_LIMIT = RateLimitName("backchannel-logout")
 val LOGIN_LIMIT = RateLimitName("login")
 
 /** Where a request really came from: the router passes the client's address and scheme in X-Forwarded-*. */
@@ -58,20 +61,31 @@ val ApplicationCall.user: Principal get() = principal<Principal>() ?: throw Auth
 
 fun ApplicationCall.requireAdmin(): Principal = user.also { if (!it.isAdmin) throw AuthException(ErrorCodes.FORBIDDEN) }
 
-fun Application.installHttp(auth: AuthService, trustedProxies: Set<InetAddress>) {
+private fun literal(value: String): InetAddress? {
+    if (value.length !in 2..45 || value.any { it !in "0123456789abcdefABCDEF:." }) return null
+    if (':' !in value && value.split('.').any { it.length > 1 && it.startsWith('0') }) return null
+    return NetUtil.createByteArrayFromIpAddressString(value)?.let { InetAddress.getByAddress(it) }
+}
+
+internal fun clientInfo(peer: String, tls: Boolean, headers: Headers, trusted: Set<InetAddress>, publicHttps: Boolean): ClientInfo {
+    val remote = literal(peer) ?: return ClientInfo(peer, tls)
+    if (remote !in trusted) return ClientInfo(remote.hostAddress, tls)
+    // The proxy must overwrite X-Real-IP or strip it and append the actual client to XFF.
+    val real = headers.getAll("X-Real-IP")
+    val value = if (real != null) real.singleOrNull()
+        else headers.getAll("X-Forwarded-For")?.lastOrNull()?.substringAfterLast(',')
+    val address = value?.trim()?.let(::literal) ?: remote
+    val https = tls || publicHttps || headers["X-Forwarded-Proto"]?.trim().equals("https", ignoreCase = true)
+    return ClientInfo(address.hostAddress, https)
+}
+
+fun Application.installHttp(auth: AuthService, trustedProxies: Set<InetAddress>, publicUrl: String) {
+    val publicHttps = publicUrl.startsWith("https://")
     install(createApplicationPlugin("ClientInfo") {
         onCall { call ->
-            val peer = call.request.local.remoteAddress
-            val trusted = trustedProxies.isNotEmpty() && runCatching { InetAddress.getByName(peer) in trustedProxies }.getOrDefault(false)
-            val info = if (trusted) {
-                ClientInfo(
-                    address = call.request.headers["X-Forwarded-For"]?.split(',')?.lastOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: peer,
-                    https = call.request.headers["X-Forwarded-Proto"]?.trim()?.lowercase() == "https",
-                )
-            } else {
-                ClientInfo(peer, call.request.local.scheme == "https")
-            }
-            call.attributes.put(clientKey, info)
+            val local = call.request.local
+            call.attributes.put(clientKey, clientInfo(local.remoteAddress, local.scheme == "https",
+                call.request.headers, trustedProxies, publicHttps))
         }
     })
 
@@ -106,6 +120,10 @@ fun Application.installHttp(auth: AuthService, trustedProxies: Set<InetAddress>)
     install(SSE)
 
     install(RateLimit) {
+        register(BACKCHANNEL_LIMIT) {
+            rateLimiter(limit = 60, refillPeriod = 1.minutes)
+            requestKey { call -> call.client.address }
+        }
         register(LOGIN_LIMIT) {
             rateLimiter(limit = 10, refillPeriod = 1.minutes)
             requestKey { call -> call.client.address }

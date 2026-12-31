@@ -100,7 +100,7 @@ class ServerContext(val config: ServerConfig, val sso: Authentik) : AutoCloseabl
 }
 
 fun Application.booksound(ctx: ServerContext) {
-    installHttp(ctx.auth, ctx.config.trustedProxies)
+    installHttp(ctx.auth, ctx.config.trustedProxies, ctx.sso.config.publicUrl)
     routing {
         authRoutes(ctx)
         libraryRoutes(ctx)

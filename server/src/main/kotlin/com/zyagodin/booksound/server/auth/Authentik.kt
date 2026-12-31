@@ -11,6 +11,9 @@ import java.security.MessageDigest
 import java.time.Duration
 import java.util.Base64
 
+internal fun sameSecret(expected: String, actual: String) =
+    MessageDigest.isEqual(expected.toByteArray(Charsets.UTF_8), actual.toByteArray(Charsets.UTF_8))
+
 class SsoConfig(
     val issuer: String,
     val publicUrl: String,
@@ -50,7 +53,7 @@ class Authentik(
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private data class Pending(val verifier: String, val nonce: String, val expires: Long)
-    private val pending = mutableMapOf<String, Pending>()
+    private val pending = LinkedHashMap<String, Pending>()
     private val origin = URI(config.issuer)
     private val endpoints by lazy {
         val discovery = config.issuer.trimEnd('/') + "/.well-known/openid-configuration"
@@ -71,7 +74,7 @@ class Authentik(
         if (bootstrap) {
             val expected = requireNotNull(config.confirmation)
             require(expected.length >= 32 && confirmation != null &&
-                MessageDigest.isEqual(expected.toByteArray(), confirmation.toByteArray()))
+                sameSecret(expected, confirmation))
         }
         val endpoint = endpoints.getValue("authorization")
         val state = Secrets.token()
@@ -81,7 +84,7 @@ class Authentik(
             MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray()))
         synchronized(pending) {
             pending.values.removeIf { it.expires <= clock() }
-            require(pending.size < 4096)
+            if (pending.size >= 4096) pending.remove(pending.keys.first())
             pending[state] = Pending(verifier, nonce, clock() + 300_000)
         }
         return state to ("$endpoint?" + form("client_id" to config.clientId, "redirect_uri" to config.callback,
@@ -90,7 +93,7 @@ class Authentik(
     }
 
     internal fun finish(cookie: String?, state: String?, code: String?): Identity {
-        require(state != null && state == cookie && !code.isNullOrBlank())
+        require(state != null && cookie != null && sameSecret(cookie, state) && !code.isNullOrBlank())
         val flow = requireNotNull(synchronized(pending) { pending.remove(state) })
         require(flow.expires > clock())
         val body = form("grant_type" to "authorization_code", "code" to code, "redirect_uri" to config.callback,
@@ -111,7 +114,8 @@ class Authentik(
     }
 
     companion object {
-        private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
+        private val client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
+            .connectTimeout(Duration.ofSeconds(5)).build()
         private fun send(req: HttpRequest): String {
             val response = client.send(req, HttpResponse.BodyHandlers.ofString())
             require(response.statusCode() == 200)

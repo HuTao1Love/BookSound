@@ -31,6 +31,19 @@ import io.ktor.server.routing.post
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+@kotlinx.serialization.Serializable
+private data class SsoStartRequest(val confirmation: String? = null)
+
+// Exception messages may contain raw HTTP responses, authorization codes or token payloads.
+private suspend fun <T> ApplicationCall.oidc(stage: String, block: () -> T): T? = try {
+    io(block)
+} catch (e: kotlinx.coroutines.CancellationException) {
+    throw e
+} catch (e: Exception) {
+    application.environment.log.warn("OIDC {} failed ({})", stage, e.javaClass.simpleName)
+    null
+}
+
 fun Route.authRoutes(ctx: ServerContext) {
     val auth = ctx.auth
 
@@ -41,8 +54,20 @@ fun Route.authRoutes(ctx: ServerContext) {
     rateLimit(LOGIN_LIMIT) {
         post("/api/auth/sso") {
             if (call.request.headers[ApiPaths.CSRF_HEADER] == null) throw AuthException(ErrorCodes.FORBIDDEN)
-            val confirmation = call.receive<Map<String, String>>()["confirmation"]
-            val start = io { runCatching { ctx.sso.begin(auth.setupRequired, confirmation) }.getOrNull() }
+            val bytes = try {
+                call.receiveLimited(4096)
+            } catch (_: com.zyagodin.booksound.server.library.LibraryException) {
+                return@post call.respond(HttpStatusCode.PayloadTooLarge, com.zyagodin.booksound.api.ErrorDto(ErrorCodes.BAD_REQUEST))
+            }
+            val body = try {
+                if (bytes.isEmpty()) SsoStartRequest()
+                else kotlinx.serialization.json.Json.decodeFromString<SsoStartRequest>(bytes.decodeToString(throwOnInvalidSequence = true))
+            } catch (_: IllegalArgumentException) {
+                throw AuthException(ErrorCodes.BAD_REQUEST)
+            } catch (_: java.nio.charset.CharacterCodingException) {
+                throw AuthException(ErrorCodes.BAD_REQUEST)
+            }
+            val start = call.oidc("start") { ctx.sso.begin(auth.setupRequired, body.confirmation) }
                 ?: throw AuthException(ErrorCodes.FORBIDDEN)
             call.response.headers.append("Cache-Control", "no-store")
             call.response.cookies.append(Cookie("__Host-bs_state", start.first, maxAge = 300, path = "/",
@@ -54,13 +79,13 @@ fun Route.authRoutes(ctx: ServerContext) {
             val query = call.request.queryParameters
             val state = call.request.cookies["__Host-bs_state"]
             call.response.headers.append("Cache-Control", "no-store")
-            call.response.cookies.append(Cookie("__Host-bs_state", "", maxAge = 0, path = "/", httpOnly = true, secure = true))
+            call.response.cookies.append(Cookie("__Host-bs_state", "", maxAge = 0, path = "/", httpOnly = true, secure = true,
+                extensions = mapOf("SameSite" to "Lax")))
             val agent = call.request.headers[HttpHeaders.UserAgent].orEmpty()
-            val token = io {
-                runCatching {
-                    val identity = ctx.sso.finish(state, query["state"], query["code"])
-                    auth.signIn(ctx.sso.config, identity, "Web · ${browserName(agent)}")
-                }.getOrNull()
+            val identity = call.oidc("callback") { ctx.sso.finish(state, query["state"], query["code"]) }
+                ?: return@get call.respondRedirect("/login?error=sso")
+            val token = call.oidc("account binding") {
+                auth.signIn(ctx.sso.config, identity, "Web \u2014 ${browserName(agent)}")
             } ?: return@get call.respondRedirect("/login?error=sso")
             call.response.cookies.append(
                 Cookie(
@@ -89,16 +114,18 @@ fun Route.authRoutes(ctx: ServerContext) {
     }
 
 
-    post("/api/auth/backchannel-logout") {
-        if (!call.request.contentType().match(ContentType.Application.FormUrlEncoded))
-            throw AuthException(ErrorCodes.BAD_REQUEST)
-        val raw = parseQueryString(call.receiveLimited(24 * 1024).decodeToString()).getAll("logout_token")?.singleOrNull()
-            ?: throw AuthException(ErrorCodes.BAD_REQUEST)
-        val message = io { runCatching { ctx.sso.logout(raw) }.getOrNull() }
-            ?: throw AuthException(ErrorCodes.BAD_REQUEST)
-        io { auth.backchannel(ctx.sso.config.issuer, message) }
-        call.response.headers.append("Cache-Control", "no-store")
-        call.respond(HttpStatusCode.OK, "")
+    rateLimit(BACKCHANNEL_LIMIT) {
+        post("/api/auth/backchannel-logout") {
+            if (!call.request.contentType().match(ContentType.Application.FormUrlEncoded))
+                throw AuthException(ErrorCodes.BAD_REQUEST)
+            val raw = parseQueryString(call.receiveLimited(24 * 1024).decodeToString()).getAll("logout_token")?.singleOrNull()
+                ?: throw AuthException(ErrorCodes.BAD_REQUEST)
+            val message = call.oidc("backchannel logout") { ctx.sso.logout(raw) }
+                ?: throw AuthException(ErrorCodes.BAD_REQUEST)
+            io { auth.backchannel(ctx.sso.config.issuer, message) }
+            call.response.headers.append("Cache-Control", "no-store")
+            call.respond(HttpStatusCode.OK, "")
+        }
     }
 
     authenticate(AUTH) {
@@ -110,7 +137,8 @@ fun Route.authRoutes(ctx: ServerContext) {
         post(ApiPaths.LOGOUT) {
             val p = call.user
             io { auth.logout(p) }
-            call.response.cookies.append(Cookie(SESSION_COOKIE, "", maxAge = 0, path = "/", httpOnly = true, secure = true))
+            call.response.cookies.append(Cookie(SESSION_COOKIE, "", maxAge = 0, path = "/", httpOnly = true, secure = true,
+                extensions = mapOf("SameSite" to "Strict")))
             call.respond(HttpStatusCode.NoContent)
         }
 
