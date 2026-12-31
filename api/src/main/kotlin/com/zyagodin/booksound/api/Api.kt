@@ -61,7 +61,7 @@ object ApiPaths {
 data class StatusDto(
     val serverVersion: String,
     val apiVersion: Int,
-    /** Compatibility with pre-SSO clients. Always false. */
+    /** The first SSO login requires server owner confirmation. */
     val setupRequired: Boolean,
     /** Optional parts this server has, see [Features]. */
     val features: List<String>,

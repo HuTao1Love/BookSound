@@ -1,7 +1,6 @@
 package com.zyagodin.booksound.server.http
 
 import com.zyagodin.booksound.api.ApiPaths
-import com.zyagodin.booksound.api.DeviceKind
 import com.zyagodin.booksound.api.ErrorCodes
 import com.zyagodin.booksound.api.RefreshRequest
 import com.zyagodin.booksound.api.SessionDto
@@ -13,6 +12,9 @@ import com.zyagodin.booksound.server.auth.AuthException
 import com.zyagodin.booksound.api.PairRequest
 import io.ktor.server.response.respondRedirect
 import io.ktor.http.Cookie
+import io.ktor.http.parseQueryString
+import io.ktor.server.request.contentType
+import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
@@ -33,17 +35,19 @@ fun Route.authRoutes(ctx: ServerContext) {
     val auth = ctx.auth
 
     get(ApiPaths.STATUS) {
-        call.respond(StatusDto(ctx.config.version, API_VERSION, false, ctx.features))
+        call.respond(StatusDto(ctx.config.version, API_VERSION, io { auth.setupRequired }, ctx.features))
     }
 
     rateLimit(LOGIN_LIMIT) {
-        get("/api/auth/sso") {
-            val start = io { runCatching { ctx.sso.begin() }.getOrNull() }
-                ?: return@get call.respondRedirect("/login?error=sso")
+        post("/api/auth/sso") {
+            if (call.request.headers[ApiPaths.CSRF_HEADER] == null) throw AuthException(ErrorCodes.FORBIDDEN)
+            val confirmation = call.receive<Map<String, String>>()["confirmation"]
+            val start = io { runCatching { ctx.sso.begin(auth.setupRequired, confirmation) }.getOrNull() }
+                ?: throw AuthException(ErrorCodes.FORBIDDEN)
             call.response.headers.append("Cache-Control", "no-store")
             call.response.cookies.append(Cookie("__Host-bs_state", start.first, maxAge = 300, path = "/",
                 httpOnly = true, secure = true, extensions = mapOf("SameSite" to "Lax")))
-            call.respondRedirect(start.second)
+            call.respond(mapOf("url" to start.second))
         }
 
         get("/api/auth/callback") {
@@ -51,17 +55,13 @@ fun Route.authRoutes(ctx: ServerContext) {
             val state = call.request.cookies["__Host-bs_state"]
             call.response.headers.append("Cache-Control", "no-store")
             call.response.cookies.append(Cookie("__Host-bs_state", "", maxAge = 0, path = "/", httpOnly = true, secure = true))
-            val user = io {
+            val agent = call.request.headers[HttpHeaders.UserAgent].orEmpty()
+            val token = io {
                 runCatching {
-                    val subject = ctx.sso.finish(state, query["state"], query["code"])
-                    auth.identity(ctx.sso.config.issuer, subject)
+                    val identity = ctx.sso.finish(state, query["state"], query["code"])
+                    auth.signIn(ctx.sso.config, identity, "Web · ${browserName(agent)}")
                 }.getOrNull()
             } ?: return@get call.respondRedirect("/login?error=sso")
-            val token = io {
-                val agent = call.request.headers[HttpHeaders.UserAgent].orEmpty()
-                val device = auth.createDevice(user.id, "Web · ${browserName(agent)}", DeviceKind.WEB, null)
-                auth.issueSession(device)
-            }
             call.response.cookies.append(
                 Cookie(
                     name = SESSION_COOKIE,
@@ -88,6 +88,18 @@ fun Route.authRoutes(ctx: ServerContext) {
 
     }
 
+
+    post("/api/auth/backchannel-logout") {
+        if (!call.request.contentType().match(ContentType.Application.FormUrlEncoded))
+            throw AuthException(ErrorCodes.BAD_REQUEST)
+        val raw = parseQueryString(call.receiveLimited(24 * 1024).decodeToString()).getAll("logout_token")?.singleOrNull()
+            ?: throw AuthException(ErrorCodes.BAD_REQUEST)
+        val message = io { runCatching { ctx.sso.logout(raw) }.getOrNull() }
+            ?: throw AuthException(ErrorCodes.BAD_REQUEST)
+        io { auth.backchannel(ctx.sso.config.issuer, message) }
+        call.response.headers.append("Cache-Control", "no-store")
+        call.respond(HttpStatusCode.OK, "")
+    }
 
     authenticate(AUTH) {
         get(ApiPaths.ME) {
@@ -123,7 +135,7 @@ fun Route.authRoutes(ctx: ServerContext) {
             val body = call.receive<WatchDeviceRequest>()
             val p = call.user
             if (p.viaCookie) throw AuthException(ErrorCodes.FORBIDDEN, "Only the phone app signs in watches")
-            call.respond(io { auth.issueTokens(auth.createDevice(p.userId, body.deviceName, DeviceKind.WATCH, body.deviceId), p.user) })
+            call.respond(io { auth.issueWatch(p, body.deviceName, body.deviceId) })
         }
     }
 }

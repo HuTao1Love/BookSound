@@ -139,7 +139,9 @@ fun ServerScreen(navigator: AppNavigator) {
                                 }
                                 Row(Modifier.padding(top = Spacing.md), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                                     OutlinedButton(onClick = { container.sync.requestSync() }) { Text(stringResource(R.string.server_sync_now)) }
-                                    TextButton(onClick = { scope.launch { server.signOut() } }) { Text(stringResource(R.string.server_sign_out)) }
+                                    TextButton(onClick = { scope.launch {
+                                        if (!server.signOut()) Toast.makeText(context, R.string.server_logout_unconfirmed, Toast.LENGTH_LONG).show()
+                                    } }) { Text(stringResource(R.string.server_sign_out)) }
                                 }
                             }
                         }

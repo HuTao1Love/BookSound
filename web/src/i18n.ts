@@ -14,6 +14,7 @@ const en = {
     error: "Something went wrong", more: "More", add: "Add", yes: "Yes", no: "No", edit: "Edit", download: "Download",
   },
   login: {
+    confirmation: "Owner confirmation", owner: "First sign-in only. Enter BOOKSOUND_ADMIN_CONFIRMATION from your server.",
     tagline: "Your audiobooks on every device",
     title: "Sign in", username: "User name", submit: "Sign in with authentik", invalid: "Sign-in failed. Check your account with the administrator."
   },
@@ -61,6 +62,7 @@ const en = {
     incoming: "Arriving from {{from}}", clearFinished: "Clear finished", open: "Open",
   },
   account: {
+    logoutFailed: "Could not sign out. Your session may still be active. Please try again.",
     devices: "Signed-in devices", thisDevice: "this device", signOut: "Sign out", revoke: "Sign out device",
     pair: "Connect a device", generateCode: "Get a code", pairHint: "Enter the code on your phone or watch within 5 minutes. Never share it.",
     lastSeen: "Last seen {{when}}",
@@ -68,6 +70,7 @@ const en = {
     admin: "Administrator", user: "Listener", profile: "Profile",
   },
   admin: {
+    revokeAll: "Sign out all devices", revokeConfirm: "End all sessions for {{name}}, including phones and watches?",
     subtitle: "Users, conversion, torrents and watch copies.",
     users: "Users", newUser: "New user", isAdmin: "Admin", settings: "Conversion and torrents",
     bitrate: "AAC bitrate, kbps", mono: "Convert to mono", parallel: "Conversions at once", uploadLimit: "Torrent upload limit, KiB/s (0 = none)",
@@ -98,6 +101,7 @@ const ru: typeof en = {
     error: "Что-то пошло не так", more: "Ещё", add: "Добавить", yes: "Да", no: "Нет", edit: "Изменить", download: "Скачать",
   },
   login: {
+    confirmation: "Подтверждение владельца", owner: "Только при первом входе. Введи BOOKSOUND_ADMIN_CONFIRMATION из настроек сервера.",
     tagline: "Ваши аудиокниги на всех устройствах",
     title: "Вход", username: "Имя пользователя", submit: "Войти через authentik", invalid: "Войти не удалось. Уточните у администратора, привязан ли аккаунт."
   },
@@ -145,6 +149,7 @@ const ru: typeof en = {
     incoming: "Загружается с {{from}}", clearFinished: "Очистить завершённые", open: "Открыть",
   },
   account: {
+    logoutFailed: "Не удалось выйти. Сессия может оставаться активной. Повтори попытку.",
     devices: "Устройства", thisDevice: "это устройство", signOut: "Выйти", revoke: "Отключить устройство",
     pair: "Подключить устройство", generateCode: "Получить код", pairHint: "Введите код на телефоне или часах в течение 5 минут. Никому его не сообщайте.",
     lastSeen: "Был(о) в сети {{when}}",
@@ -152,6 +157,7 @@ const ru: typeof en = {
     admin: "Администратор", user: "Слушатель", profile: "Профиль",
   },
   admin: {
+    revokeAll: "Завершить все сеансы", revokeConfirm: "Завершить все сеансы пользователя {{name}}, включая телефоны и часы?",
     subtitle: "Пользователи, конвертация, торренты и копии для часов.",
     users: "Пользователи", newUser: "Новый пользователь", isAdmin: "Админ", settings: "Конвертация и торренты",
     bitrate: "Битрейт AAC, кбит/с", mono: "Конвертировать в моно", parallel: "Конвертаций одновременно", uploadLimit: "Лимит отдачи торрентов, КиБ/с (0 — без лимита)",

@@ -192,7 +192,11 @@ class WatchServer(
             setProfile(null)
         }
         // Clear locally before contacting the server; revocation is best effort when offline.
-        withTimeoutOrNull(5_000) { client.logout(clearImmediately = true) }
+        val revoked = withTimeoutOrNull(5_000) { client.logout(clearImmediately = true) }
+        if (revoked != true) ContextCompat.getMainExecutor(context).execute {
+            android.widget.Toast.makeText(context, com.zyagodin.booksound.watch.R.string.server_logout_unconfirmed,
+                android.widget.Toast.LENGTH_LONG).show()
+        }
     }
 
     @Synchronized

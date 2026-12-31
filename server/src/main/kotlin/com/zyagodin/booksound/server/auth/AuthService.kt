@@ -32,26 +32,76 @@ class AuthService(private val db: Database, private val clock: () -> Long = Syst
 
     private val cache = ConcurrentHashMap<String, Cached>()
 
-    // Never infer ownership from a display name, email or the order of sign-ins.
+    val setupRequired: Boolean get() = db.tx {
+        queryOne("SELECT 1 FROM users WHERE subject IS NOT NULL LIMIT 1") { true } != true
+    }
+
+    /** Startup checks are read-only. Legacy credentials cannot authenticate while binding is pending. */
     fun init(config: SsoConfig) = db.tx {
         val existing = users()
         val bound = query("SELECT issuer FROM users WHERE subject IS NOT NULL") { it.str("issuer") }
         if (bound.isNotEmpty()) {
             require(bound.all { it == config.issuer }) { "SSO issuer changed. Check BOOKSOUND_ISSUER." }
-            return@tx
-        }
-        val subject = requireNotNull(config.adminSubject) { "Set BOOKSOUND_ADMIN_SUB for initial binding" }
-        if (existing.isEmpty()) {
-            createUser(config.adminName ?: "admin", config.issuer, subject, true)
         } else {
-            val admin = existing.singleOrNull { it.isAdmin && (config.adminName == null || config.adminName == it.name) }
-            requireNotNull(admin) { "Set BOOKSOUND_ADMIN_NAME to the exact existing administrator name" }
-            update("UPDATE users SET issuer = ?, subject = ? WHERE id = ?", config.issuer, subject, admin.id)
-            update("UPDATE users SET password_hash = ''")
-            update("DELETE FROM tokens")
-            update("UPDATE devices SET revoked_at = ?, previous_refresh_hash = NULL WHERE revoked_at IS NULL", clock())
+            requireNotNull(config.adminSubject) { "Set BOOKSOUND_ADMIN_SUB for initial binding" }
+            require((config.confirmation?.length ?: 0) >= 32) { "Set a random BOOKSOUND_ADMIN_CONFIRMATION (32+ characters)" }
+            if (existing.isNotEmpty()) existing.admin(config)
         }
         cache.clear()
+    }
+
+    private fun List<UserDto>.admin(config: SsoConfig) = requireNotNull(singleOrNull {
+        it.isAdmin && (config.adminName == null || config.adminName == it.name)
+    }) { "Set BOOKSOUND_ADMIN_NAME to the exact existing administrator name" }
+
+    internal fun signIn(config: SsoConfig, identity: Identity, browser: String): String = db.tx {
+        if (setupRequired) {
+            if (identity.subject != config.adminSubject) throw AuthException("forbidden")
+            val existing = users()
+            if (existing.isEmpty()) {
+                createUser(config.adminName ?: "admin", config.issuer, identity.subject, true)
+            } else {
+                val admin = existing.admin(config)
+                update("UPDATE users SET issuer = ?, subject = ? WHERE id = ?", config.issuer, identity.subject, admin.id)
+                update("UPDATE users SET password_hash = ''")
+                update("DELETE FROM tokens")
+                update("UPDATE devices SET revoked_at = ?, previous_refresh_hash = NULL WHERE revoked_at IS NULL", clock())
+            }
+            cache.clear()
+        }
+        val user = this@AuthService.identity(config.issuer, identity.subject)
+        val device = createDevice(user.id, browser, DeviceKind.WEB, null)
+        update("UPDATE devices SET oidc_sid = ? WHERE id = ?", identity.sid, device)
+        issueSession(device)
+    }
+
+    fun revokeAll(userId: String) = db.tx {
+        if (queryOne("SELECT 1 FROM users WHERE id = ?", userId) { 1 } == null) throw AuthException("not_found")
+        update("UPDATE devices SET revoked_at = ?, previous_refresh_hash = NULL WHERE user_id = ? AND revoked_at IS NULL", clock(), userId)
+        update("DELETE FROM tokens WHERE device_id IN (SELECT id FROM devices WHERE user_id = ?)", userId)
+        cache.entries.removeIf { it.value.principal.userId == userId }
+        Unit
+    }
+
+    internal fun backchannel(issuer: String, message: Logout) = db.tx {
+        update("DELETE FROM logout_receipts WHERE expires_at <= ?", clock())
+        if (update("INSERT OR IGNORE INTO logout_receipts VALUES (?, ?)", Secrets.tokenHash(message.id), clock() + 600_000) == 0)
+            return@tx
+        // End all derived phone and watch grants too, even when the browser already signed out.
+        val id = if (message.subject != null) {
+            queryOne("SELECT id FROM users WHERE issuer = ? AND subject = ?", issuer, message.subject) { it.getString(1) }
+        } else {
+            queryOne("SELECT u.id FROM users u JOIN devices d ON u.id = d.user_id WHERE u.issuer = ? AND d.oidc_sid = ?",
+                issuer, message.sid) { it.getString(1) }
+        }
+        if (id != null) revokeAll(id)
+    }
+
+    fun issueWatch(p: Principal, name: String, syncId: String?): TokenResponse = db.tx {
+        val active = queryOne("SELECT 1 FROM devices WHERE id = ? AND user_id = ? AND kind = 'PHONE' AND revoked_at IS NULL",
+            p.deviceId, p.userId) { true }
+        if (p.viaCookie || active != true) throw AuthException("forbidden")
+        issueTokens(createDevice(p.userId, name, DeviceKind.WATCH, syncId), p.user)
     }
 
     fun identity(issuer: String, subject: String): UserDto = db.tx {
@@ -124,7 +174,7 @@ class AuthService(private val db: Database, private val clock: () -> Long = Syst
         if (grant.expires <= clock()) throw AuthException("invalid_credentials")
         return db.tx {
             val user = queryOne("""SELECT u.id, u.name, u.is_admin FROM users u JOIN devices d ON u.id = d.user_id
-                JOIN tokens t ON t.device_id = d.id WHERE d.id = ? AND d.revoked_at IS NULL
+                JOIN tokens t ON t.device_id = d.id WHERE d.id = ? AND d.revoked_at IS NULL AND u.subject IS NOT NULL
                 AND t.kind = 'SESSION' AND t.expires_at > ?""", grant.session, clock()) {
                 UserDto(it.str("id")!!, it.str("name")!!, it.bool("is_admin"))
             } ?: throw AuthException("invalid_credentials")
@@ -151,6 +201,8 @@ class AuthService(private val db: Database, private val clock: () -> Long = Syst
         val refresh = Secrets.token()
         val expires = clock() + ACCESS_TTL_MS
         db.tx {
+            if (queryOne("SELECT 1 FROM devices WHERE id = ? AND user_id = ? AND revoked_at IS NULL", deviceId, user.id) { true } != true)
+                throw AuthException("unauthorized")
             update("DELETE FROM tokens WHERE device_id = ?", deviceId)
             update("INSERT INTO tokens (hash, device_id, kind, expires_at) VALUES (?, ?, 'ACCESS', ?)", Secrets.tokenHash(access), deviceId, expires)
             update("INSERT INTO tokens (hash, device_id, kind, expires_at) VALUES (?, ?, 'REFRESH', ?)", Secrets.tokenHash(refresh), deviceId, clock() + REFRESH_TTL_MS)
@@ -164,6 +216,7 @@ class AuthService(private val db: Database, private val clock: () -> Long = Syst
      * except shortly after the replacement: then the answer most likely never reached the device (a watch on a
      * flaky link) and it retries, so it gets a fresh pair and the one it never saw stops working.
      */
+    @Synchronized
     fun refresh(refreshToken: String): TokenResponse {
         val hash = Secrets.tokenHash(refreshToken)
         val now = clock()
@@ -171,7 +224,7 @@ class AuthService(private val db: Database, private val clock: () -> Long = Syst
             queryOne(
                 """SELECT d.id AS device_id, u.id AS user_id, u.name, u.is_admin FROM tokens t
                    JOIN devices d ON d.id = t.device_id JOIN users u ON u.id = d.user_id
-                   WHERE t.hash = ? AND t.kind = 'REFRESH' AND t.expires_at > ? AND d.revoked_at IS NULL""",
+                   WHERE t.hash = ? AND t.kind = 'REFRESH' AND t.expires_at > ? AND d.revoked_at IS NULL AND u.subject IS NOT NULL""",
                 hash, now,
             ) { it.str("device_id")!! to UserDto(it.str("user_id")!!, it.str("name")!!, it.bool("is_admin")) }
         }
@@ -180,7 +233,7 @@ class AuthService(private val db: Database, private val clock: () -> Long = Syst
             val replaced = db.tx {
                 queryOne(
                     """SELECT d.id AS device_id, d.refreshed_at, u.id AS user_id, u.name, u.is_admin FROM devices d
-                       JOIN users u ON u.id = d.user_id WHERE d.previous_refresh_hash = ? AND d.revoked_at IS NULL""",
+                       JOIN users u ON u.id = d.user_id WHERE d.previous_refresh_hash = ? AND d.revoked_at IS NULL AND u.subject IS NOT NULL""",
                     hash,
                 ) { Replaced(it.str("device_id")!!, it.long("refreshed_at"), UserDto(it.str("user_id")!!, it.str("name")!!, it.bool("is_admin"))) }
             } ?: throw AuthException("unauthorized")
@@ -207,11 +260,11 @@ class AuthService(private val db: Database, private val clock: () -> Long = Syst
     }
 
     /** The principal for an access token or session cookie, or null. */
-    fun authenticate(token: String, viaCookie: Boolean): Principal? {
+    fun authenticate(token: String, viaCookie: Boolean): Principal? = db.tx {
         val hash = Secrets.tokenHash(token)
         val now = clock()
         cache[hash]?.let { c ->
-            if (c.principal.viaCookie == viaCookie && c.expiresAt > now && now - c.checkedAt < CACHE_MS) return c.principal.copy(viaCookie = viaCookie)
+            if (c.principal.viaCookie == viaCookie && c.expiresAt > now && now - c.checkedAt < CACHE_MS) return@tx c.principal
         }
         val kind = if (viaCookie) "SESSION" else "ACCESS"
         data class Row(val principal: Principal, val expiresAt: Long)
@@ -219,12 +272,12 @@ class AuthService(private val db: Database, private val clock: () -> Long = Syst
             queryOne(
                 """SELECT d.id AS device_id, u.id AS user_id, u.name, u.is_admin, t.expires_at FROM tokens t
                    JOIN devices d ON d.id = t.device_id JOIN users u ON u.id = d.user_id
-                   WHERE t.hash = ? AND t.kind = ? AND t.expires_at > ? AND d.revoked_at IS NULL""",
+                   WHERE t.hash = ? AND t.kind = ? AND t.expires_at > ? AND d.revoked_at IS NULL AND u.subject IS NOT NULL""",
                 hash, kind, now,
             ) { Row(Principal(it.str("user_id")!!, it.str("name")!!, it.bool("is_admin"), it.str("device_id")!!, viaCookie), it.long("expires_at")!!) }
         } ?: run {
             cache.remove(hash)
-            return null
+            return@tx null
         }
         var expiresAt = row.expiresAt
         db.tx {
@@ -235,10 +288,16 @@ class AuthService(private val db: Database, private val clock: () -> Long = Syst
             }
         }
         cache[hash] = Cached(row.principal, expiresAt, now)
-        return row.principal
+        row.principal
     }
 
     fun logout(principal: Principal) = revokeDevice(principal.deviceId)
+
+    fun active(deviceId: String): Boolean = db.tx {
+        queryOne("""SELECT 1 FROM tokens t JOIN devices d ON t.device_id = d.id
+            WHERE d.id = ? AND d.revoked_at IS NULL AND t.kind IN ('SESSION','ACCESS') AND t.expires_at > ?""",
+            deviceId, clock()) { true } == true
+    }
 
     fun devices(principal: Principal): List<DeviceDto> = db.tx {
         query(

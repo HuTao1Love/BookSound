@@ -119,12 +119,16 @@ The server is optional: the app works without it exactly as before. With it:
 ### Configure authentik before upgrading
 
 BookSound requires SSO. Stop the old service and back up the entire data directory first.
-The first configured start clears local password hashes and revokes existing sessions and device tokens.
+The server refuses old credentials immediately. Password hashes and legacy sessions are cleared
+only when the first verified administrator signs in successfully.
 For rollback, restore the backup with the previous server version.
 
 1. Create a confidential OAuth2/OpenID provider and application in authentik. Use the per-provider issuer,
    a stable subject mode (e.g. hashed user ID), scopes `openid profile` and an exact redirect URI
    `https://books.example.com/api/auth/callback`. Restrict access to the intended users.
+   Select an RSA signing certificate (RS256, at least 2048 bits). Configure **Back-channel logout**
+   with the URL `https://books.example.com/api/auth/backchannel-logout`. The authentik server must be able
+   to POST to this URL over HTTPS without another login prompt. Keep the two servers' clocks synchronized.
 2. Get the administrator's exact `sub` from the provider's claim preview for that user.
    Verify it before startup. Do not substitute a username or email.
 3. Put the following in a private file (mode 600), `deploy/booksound.env` for Compose or
@@ -136,18 +140,32 @@ BOOKSOUND_ISSUER=https://auth.example.com/application/o/booksound/
 BOOKSOUND_CLIENT_ID=replace-with-client-id
 BOOKSOUND_CLIENT_SECRET=replace-with-secret
 BOOKSOUND_ADMIN_SUB=replace-with-verified-sub
+BOOKSOUND_ADMIN_CONFIRMATION=<generate-a-unique-secret>
 # BOOKSOUND_ADMIN_NAME=exact-existing-admin-name
 ```
 
-On first start the sole existing admin keeps their ID, name, permissions and progress. If there are multiple
+Generate a separate one-time owner confirmation with `openssl rand -hex 32` (minimum 32 characters).
+Enter it on the BookSound login page before continuing to authentik. Never enter the OAuth client secret
+in the browser. The confirmation alone cannot sign anyone in. A failed identity check leaves the original
+account intact. Correct the configuration and restart if necessary.
+
+On first confirmed sign-in the sole existing admin keeps their ID, name, permissions and progress. If there are multiple
 admins, set `BOOKSOUND_ADMIN_NAME` to select one. An empty database gets a new admin.
-After binding, remove the two bootstrap variables. Changing them does not reassign the account.
+After binding, remove all `BOOKSOUND_ADMIN_*` bootstrap variables and restart. Changing them does not reassign the account.
 To link another legacy account, use *Server → New user* with the existing name and verified subject.
 Its role is preserved. New names create new users. Unknown subjects are denied.
 
 Sign in on the website. From the account page generate a single-use code for each updated phone or watch
 (valid five minutes). The watch can also use its paired phone. Signing out ends the local session only.
-Revoke devices in BookSound when removing provider access, as existing sessions are independent.
+A valid signed logout notification from authentik ends all BookSound sessions for the affected user,
+including paired devices. If the notification cannot be delivered or only an access policy changes,
+use *Server → Users → Sign out all devices*. This revokes sessions without deleting the user's data.
+It does not prevent a new login while access is still allowed in authentik. Existing token lifetimes
+are unchanged (one-hour access, rotating 180-day refresh, 30-day browser session).
+
+Before relying on this setup, sign in with a non-admin test user and pair a device. Terminate that
+user's session in authentik. Verify both the browser and the device require sign-in on their next
+authenticated request and the administrator remains signed in.
 
 ### Run it
 

@@ -3,7 +3,7 @@ import LogoutIcon from "@mui/icons-material/Logout";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { api, paths } from "../api/client";
+import { api, ApiError, paths } from "../api/client";
 import { keys, useDevices } from "../api/hooks";
 import type { SessionDto } from "../api/types.gen";
 import { PageHeader } from "../components/Ui";
@@ -22,7 +22,15 @@ export default function AccountPage({ session }: { session: SessionDto }) {
   const when = (ms: number) => new Date(ms).toLocaleString(i18n.language);
 
   const signOut = async () => {
-    await api.post(paths.logout).catch(() => {});
+    setCode("");
+    try {
+      await api.post(paths.logout);
+    } catch (e) {
+      if (!(e instanceof ApiError && e.status === 401)) {
+        setError(t("account.logoutFailed"));
+        return;
+      }
+    }
     client.setQueryData(keys.me, null);
     window.location.href = "/login";
   };
@@ -35,6 +43,7 @@ export default function AccountPage({ session }: { session: SessionDto }) {
         actions={<Button variant="outlined" startIcon={<LogoutIcon />} onClick={() => void signOut()}>{t("account.signOut")}</Button>}
       />
 
+      {error && <Alert severity="error">{error}</Alert>}
       <Card variant="outlined">
         <CardContent>
           <Typography variant="h6">{t("account.devices")}</Typography>
@@ -61,7 +70,6 @@ export default function AccountPage({ session }: { session: SessionDto }) {
           <Stack spacing={1.5} sx={{ maxWidth: 360 }}>
             <Typography variant="h6">{t("account.pair")}</Typography>
             <Typography color="text.secondary">{t("account.pairHint")}</Typography>
-            {error && <Alert severity="error">{error}</Alert>}
             {code && <TextField value={code} slotProps={{ input: { readOnly: true } }} onFocus={(e) => e.target.select()} />}
             <Button variant="contained" onClick={async () => {
               setError("");

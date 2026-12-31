@@ -44,6 +44,7 @@
     <string name="server_sign_in">Sign in</string>
     <string name="server_signing_in">Signing in…</string>
     <string name="server_cancel">Cancel</string>
+    <string name="server_logout_unconfirmed">Signed out locally. Revoke this device in your BookSound web account.</string>
     <string name="server_wrong_code">Invalid or expired code</string>
     <string name="server_too_many_attempts">Too many attempts; try again later</string>
     <string name="server_unreachable">The server is out of reach. Check the address and the watch’s Wi-Fi or LTE.</string>

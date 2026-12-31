@@ -220,12 +220,13 @@ class ServerManager(
         }
     }
 
-    suspend fun signOut() {
+    suspend fun signOut(): Boolean {
         _transfers.value.filter { it.isActive }.forEach { cancel(it.bookId, it.direction) }
-        client.logout()
+        val revoked = client.logout()
         store.clear()
         _info.value = null
         runCatching { sendToWatch(ByteArray(0)) }
+        return revoked
     }
 
     /** Books on the server but not on the phone, with the user's progress on the server. */

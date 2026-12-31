@@ -1,3 +1,4 @@
+import LogoutIcon from "@mui/icons-material/Logout";
 import DeleteIcon from "@mui/icons-material/Delete";
 import {
   Alert, Button, Card, CardContent, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, List, ListItem,
@@ -49,6 +50,11 @@ function UsersCard() {
           {users.data?.map((u) => (
             <ListItem key={u.id} disableGutters secondaryAction={
               <>
+                <IconButton title={t("admin.revokeAll")} aria-label={t("admin.revokeAll")} onClick={() => {
+                  if (window.confirm(t("admin.revokeConfirm", { name: u.name }))) {
+                    void run(() => api.post(paths.users + "/" + u.id + "/revoke"));
+                  }
+                }}><LogoutIcon /></IconButton>
                 <IconButton aria-label={t("common.delete")} onClick={() => void run(() => api.delete(`${paths.users}/${u.id}`))}><DeleteIcon /></IconButton>
               </>
             }>

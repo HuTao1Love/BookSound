@@ -43,7 +43,7 @@ export default function App() {
   if (!session) {
     return (
       <Routes>
-        <Route path="/login" element={<LoginPage />} />
+        <Route path="/login" element={<LoginPage setup={!!status.data?.setupRequired} />} />
         <Route path="*" element={<Navigate to="/login" replace />} />
       </Routes>
     );

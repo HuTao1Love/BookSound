@@ -2,6 +2,7 @@ package com.zyagodin.booksound.server
 
 import com.zyagodin.booksound.api.DeviceKind
 import com.zyagodin.booksound.server.auth.AuthException
+import com.zyagodin.booksound.server.auth.Identity
 import com.zyagodin.booksound.server.auth.AuthService
 import com.zyagodin.booksound.server.db.Database
 import com.zyagodin.booksound.server.db.Schema
@@ -58,13 +59,16 @@ class AuthServiceTest {
                 val auth = AuthService(db)
                 val device = auth.createDevice("old", "browser", DeviceKind.WEB, null)
                 val old = auth.issueSession(device)
-                assertNotNull(auth.authenticate(old, true))
+                assertNull(auth.authenticate(old, true))
                 val phone = auth.createDevice("old", "phone", DeviceKind.PHONE, null)
                 val tokens = auth.issueTokens(phone, auth.users().single())
-                val rotated = auth.refresh(tokens.refreshToken)
+                assertTrue(runCatching { auth.refresh(tokens.refreshToken) }.isFailure)
                 auth.init(testConfig)
-                assertNull(auth.authenticate(rotated.accessToken, false))
-                assertTrue(runCatching { auth.refresh(rotated.refreshToken) }.isFailure)
+                assertTrue(runCatching { auth.signIn(testConfig, Identity("other", null), "Web") }.isFailure)
+                assertTrue(auth.setupRequired)
+                assertEquals("hash", db.tx { queryOne("SELECT password_hash FROM users") { it.getString(1) } })
+                auth.signIn(testConfig, Identity("subject-1", null), "Web")
+                assertNull(auth.authenticate(tokens.accessToken, false))
                 assertTrue(runCatching { auth.refresh(tokens.refreshToken) }.isFailure)
                 assertEquals(12345, db.tx { queryOne("SELECT position_ms FROM playback WHERE user_id = 'old'") { it.getInt(1) } })
                 val user = auth.identity(testConfig.issuer, "subject-1")
@@ -88,13 +92,42 @@ class AuthServiceTest {
     fun `SSO state requires matching cookie, expires and cannot be replayed`() {
         var now = 0L
         val sso = testSso { now }
-        val state = sso.begin().first
+        val (state, url) = sso.begin()
         assertTrue(runCatching { sso.finish("other", state, "abc") }.isFailure)
-        assertEquals("subject-1", sso.finish(state, state, "abc"))
+        assertEquals("subject-1", sso.finish(state, state, nonce(url)).subject)
         assertTrue(runCatching { sso.finish(state, state, "abc") }.isFailure)
         val expired = sso.begin().first
         now += 300_000
         assertTrue(runCatching { sso.finish(expired, expired, "abc") }.isFailure)
+    }
+
+    @Test
+    fun `invalid signatures and mismatched OIDC claims are rejected`() {
+        fun rejected(change: (String) -> String = { it }, wrongKey: Boolean = false) {
+            val provider = testSso(change, wrongKey) { 1_000_000L }
+            val (state, url) = provider.begin()
+            assertTrue(runCatching { provider.finish(state, state, nonce(url)) }.isFailure)
+        }
+        rejected(wrongKey = true)
+        rejected({ it.replace("subject-1", "another-user") })
+        rejected({ it.replace("id.test", "other.test") })
+        rejected({ it.replace("client", "other-client") })
+        rejected({ it.replace("nonce", "missing") })
+        rejected({ it.replace("1300", "999") })
+        rejected({ it.replace("1000", "2000") })
+    }
+
+    @Test
+    fun `logout rejects stale events, wrong event type, nonce and missing subject and sid`() {
+        val provider = testSso { 1_000_000L }
+        assertEquals("subject-1", provider.logout(logoutToken(1000)).subject)
+        for (invalid in listOf(
+            logoutToken(699),
+            logoutToken(1000, target = """"other":"value""""),
+            logoutToken(1000, extra = ""","nonce":"invalid""""),
+            logoutToken(1000, extra = ""","exp":999"""),
+            signed("""{"iss":"${testConfig.issuer}","aud":"client","sub":"subject-1","iat":1000,"jti":"a","events":{}}"""),
+        )) assertTrue(runCatching { provider.logout(invalid) }.isFailure)
     }
 
     @Test
@@ -105,6 +138,7 @@ class AuthServiceTest {
             Database(File(dir, "db")).use { db ->
                 val auth = AuthService(db) { now }
                 auth.init(testConfig)
+                auth.signIn(testConfig, Identity("subject-1", null), "Web")
                 val user = auth.users().single()
                 val token = auth.issueSession(auth.createDevice(user.id, "browser", DeviceKind.WEB, null))
                 val web = auth.authenticate(token, true)!!

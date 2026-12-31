@@ -87,19 +87,29 @@ class ServerClient(http: OkHttpClient, private val store: ServerAccountStore) {
     /** Takes over a login handed over by the phone (a watch's own device and tokens). */
     fun adopt(url: String, tokens: TokenResponse) = store.save(accountOf(normalizeUrl(url), tokens))
 
-    suspend fun logout(clearImmediately: Boolean = false) {
+    /** Always clear local credentials. False means server revocation could not be confirmed. */
+    suspend fun logout(clearImmediately: Boolean = false): Boolean {
         if (!clearImmediately) {
-            runCatching { send("POST", ApiPaths.LOGOUT, "{}").close() }
-            store.clear()
-            return
+            return try {
+                send("POST", ApiPaths.LOGOUT, "{}").close()
+                true
+            } catch (_: SignedOutException) {
+                true
+            } catch (_: IOException) {
+                false
+            } finally {
+                store.clear()
+            }
         }
-        val previous = store.takeAndClear() ?: return
-        val token = previous.accessToken ?: return
-        // Revoke using the captured token. Local sign-out already completed, including when offline.
-        runCatching {
+        val previous = store.takeAndClear() ?: return true
+        val token = previous.accessToken ?: return false
+        return try {
             execute(Request.Builder().url(endpoint(previous.url, ApiPaths.LOGOUT))
                 .header("Authorization", "Bearer $token")
                 .post("{}".toRequestBody(json)).build()).close()
+            true
+        } catch (_: IOException) {
+            false
         }
     }
 

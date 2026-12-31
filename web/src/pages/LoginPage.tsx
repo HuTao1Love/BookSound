@@ -1,10 +1,26 @@
-import { Alert, Box, Button, Card, CardContent, Stack, Typography } from "@mui/material";
+import { Alert, Box, Button, Card, CardContent, Stack, TextField, Typography } from "@mui/material";
 import { useTranslation } from "react-i18next";
-import { paths } from "../api/client";
+import { useState } from "react";
+import { api, paths } from "../api/client";
 import { Logo } from "../components/Ui";
 
-export default function LoginPage() {
+export default function LoginPage({ setup }: { setup: boolean }) {
   const { t } = useTranslation();
+  const [confirmation, setConfirmation] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(new URLSearchParams(location.search).has("error"));
+
+  async function start() {
+    setBusy(true);
+    try {
+      const { url } = await api.post<{ url: string }>(paths.sso, { confirmation });
+      window.location.assign(url);
+    } catch {
+      setBusy(false);
+      setFailed(true);
+    }
+  }
+
   return (
     <Box
       sx={(th) => ({
@@ -20,8 +36,10 @@ export default function LoginPage() {
               <Typography variant="h5">{t("appName")}</Typography>
               <Typography color="text.secondary">{t("login.tagline")}</Typography>
             </Stack>
-            {new URLSearchParams(location.search).has("error") && <Alert severity="error">{t("login.invalid")}</Alert>}
-            <Button variant="contained" size="large" href={paths.sso}>{t("login.submit")}</Button>
+            {setup && <TextField type="password" autoComplete="off" label={t("login.confirmation")}
+              helperText={t("login.owner")} value={confirmation} onChange={(e) => setConfirmation(e.target.value)} />}
+            {failed && <Alert severity="error">{t("login.invalid")}</Alert>}
+            <Button variant="contained" size="large" disabled={busy || (setup && !confirmation)} onClick={() => void start()}>{t("login.submit")}</Button>
           </Stack>
         </CardContent>
       </Card>

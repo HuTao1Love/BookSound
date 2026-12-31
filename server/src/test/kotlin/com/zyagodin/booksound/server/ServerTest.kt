@@ -93,10 +93,15 @@ class ServerTest {
 
     private suspend fun ApplicationTestBuilder.webLogin(): String {
         val browser = createClient { followRedirects = false }
-        val start = browser.get("/api/auth/sso")
+        val start = browser.post("/api/auth/sso") {
+            header(ApiPaths.CSRF_HEADER, "1")
+            contentType(ContentType.Application.Json)
+            setBody("""{"confirmation":"${testConfig.confirmation}"}""")
+        }
+        val url = ApiJson.decodeFromString<Map<String, String>>(start.bodyAsText()).getValue("url")
         val state = start.headers[HttpHeaders.SetCookie]!!.substringBefore(';')
-        assertTrue(start.headers[HttpHeaders.Location]!!.contains("code_challenge_method=S256"))
-        val callback = "/api/auth/callback?state=" + state.substringAfter('=') + "&code=abc"
+        assertTrue(url.contains("code_challenge_method=S256"))
+        val callback = "/api/auth/callback?state=" + state.substringAfter('=') + "&code=" + nonce(url)
         val login = browser.get(callback) { header(HttpHeaders.Cookie, state) }
         assertEquals("/", login.headers[HttpHeaders.Location])
         val cookie = login.headers.getAll(HttpHeaders.SetCookie)!!.first { it.startsWith("bs_session=") }
@@ -114,6 +119,58 @@ class ServerTest {
         val login = client.post(ApiPaths.PAIR) { json(PairRequest.serializer(), PairRequest(code, "Pixel", DeviceKind.PHONE)) }
         assertEquals(HttpStatusCode.OK, login.status)
         return login.body(TokenResponse.serializer())
+    }
+
+    @Test
+    fun `migration requires owner confirmation and a successful callback`() = server {
+        val refused = client.post("/api/auth/sso") {
+            header(ApiPaths.CSRF_HEADER, "1")
+            contentType(ContentType.Application.Json)
+            setBody("""{"confirmation":"wrong"}""")
+        }
+        assertEquals(HttpStatusCode.Forbidden, refused.status)
+        assertTrue(ctx.auth.users().isEmpty())
+        webLogin()
+        assertTrue(!ctx.auth.setupRequired)
+        assertTrue(ctx.auth.users().single().isAdmin)
+    }
+
+    @Test
+    fun `authentik logout revokes web and paired devices and replay leaves the next login intact`() = server {
+        val cookie = webLogin()
+        val phone = setupAndLogin()
+        val rotated = ctx.auth.refresh(phone.refreshToken)
+        suspend fun notify(token: String) = client.post("/api/auth/backchannel-logout") {
+            contentType(ContentType.Application.FormUrlEncoded)
+            setBody("logout_token=$token")
+        }.status
+        val token = logoutToken()
+        assertEquals(HttpStatusCode.BadRequest, notify("invalid"))
+        assertEquals(HttpStatusCode.OK, client.get(ApiPaths.ME) { bearer(rotated) }.status)
+        assertEquals(HttpStatusCode.OK, notify(token))
+        assertEquals(HttpStatusCode.Unauthorized, client.get(ApiPaths.ME) { bearer(rotated) }.status)
+        assertEquals(HttpStatusCode.Unauthorized, client.get(ApiPaths.ME) { header(HttpHeaders.Cookie, cookie) }.status)
+        assertTrue(runCatching { ctx.auth.refresh(phone.refreshToken) }.isFailure)
+        assertTrue(runCatching { ctx.auth.refresh(rotated.refreshToken) }.isFailure)
+        val newCookie = webLogin()
+        assertEquals(HttpStatusCode.OK, notify(token))
+        assertEquals(HttpStatusCode.OK, client.get(ApiPaths.ME) { header(HttpHeaders.Cookie, newCookie) }.status)
+        assertEquals(HttpStatusCode.OK, notify(logoutToken(target = """"sid":"browser"""", id = "other")))
+        assertEquals(HttpStatusCode.Unauthorized, client.get(ApiPaths.ME) { header(HttpHeaders.Cookie, newCookie) }.status)
+    }
+
+    @Test
+    fun `only an admin can revoke all sessions of a user`() = server {
+        val admin = setupAndLogin()
+        val user = ctx.auth.createUser("guest", testConfig.issuer, "guest-sub", false)
+        val guest = guestTokens()
+        val path = ApiPaths.ADMIN_USERS + "/" + user.id + "/revoke"
+        assertEquals(HttpStatusCode.Forbidden, client.post(path) { bearer(guest) }.status)
+        assertEquals(HttpStatusCode.OK, client.get(ApiPaths.ME) { bearer(guest) }.status)
+        assertEquals(HttpStatusCode.NoContent, client.post(path) { bearer(admin) }.status)
+        assertEquals(HttpStatusCode.Unauthorized, client.get(ApiPaths.ME) { bearer(guest) }.status)
+        assertEquals(HttpStatusCode.OK, client.get(ApiPaths.ME) { bearer(admin) }.status)
+        assertTrue(runCatching { ctx.auth.refresh(guest.refreshToken) }.isFailure)
     }
 
     private fun guestTokens(): TokenResponse {
@@ -134,7 +191,7 @@ class ServerTest {
     @Test
     fun `everything but the status needs a login`() = server {
         val status = client.get(ApiPaths.STATUS).body(StatusDto.serializer())
-        assertTrue(!status.setupRequired)
+        assertTrue(status.setupRequired)
         assertEquals(HttpStatusCode.Unauthorized, client.get(ApiPaths.BOOKS).status)
         assertEquals(HttpStatusCode.Unauthorized, client.get(ApiPaths.BOOKS) { header(HttpHeaders.Authorization, "Bearer nonsense") }.status)
         for (route in listOf("setup", "login", "web-login", "password")) {

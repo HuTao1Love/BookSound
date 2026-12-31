@@ -1,8 +1,6 @@
 package com.zyagodin.booksound.server.auth
 
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import java.net.URI
 import java.net.URLEncoder
@@ -20,6 +18,7 @@ class SsoConfig(
     val secret: String,
     val adminSubject: String?,
     val adminName: String?,
+    val confirmation: String? = null,
 ) {
     val callback = "$publicUrl/api/auth/callback"
 
@@ -39,66 +38,74 @@ class SsoConfig(
             fun optional(key: String) = env["BOOKSOUND_$key"]?.trim()?.takeIf { it.isNotEmpty() }
             fun required(key: String) = requireNotNull(optional(key)) { "Missing BOOKSOUND_$key" }
             return SsoConfig(required("ISSUER"), required("PUBLIC_URL").trimEnd('/'), required("CLIENT_ID"),
-                required("CLIENT_SECRET"), optional("ADMIN_SUB"), optional("ADMIN_NAME"))
+                required("CLIENT_SECRET"), optional("ADMIN_SUB"), optional("ADMIN_NAME"), optional("ADMIN_CONFIRMATION"))
         }
     }
 }
 
-/** Authentik authorization code flow. Only the provider's HTTPS UserInfo response supplies the subject. */
+/** Authentik authorization code flow. The signed identity and HTTPS UserInfo must agree. */
 class Authentik(
     val config: SsoConfig,
     private val request: (HttpRequest) -> String = ::send,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
-    private data class Pending(val verifier: String, val expires: Long)
+    private data class Pending(val verifier: String, val nonce: String, val expires: Long)
     private val pending = mutableMapOf<String, Pending>()
     private val origin = URI(config.issuer)
     private val endpoints by lazy {
         val discovery = config.issuer.trimEnd('/') + "/.well-known/openid-configuration"
         val metadata = fetch(builder(URI(discovery)))
-        require(metadata.field("issuer") == config.issuer)
-        listOf("authorization", "token", "userinfo").associateWith { key ->
-            val uri = URI(metadata.field(key + "_endpoint"))
+        require(metadata.string("issuer") == config.issuer)
+        listOf("authorization", "token", "userinfo", "jwks").associateWith { key ->
+            val uri = URI(metadata.string(if (key == "jwks") "jwks_uri" else key + "_endpoint"))
             require(uri.scheme == origin.scheme && uri.rawAuthority == origin.rawAuthority)
             uri
         }
     }
 
-    fun begin(): Pair<String, String> {
+    private val tokens = OidcTokens(config, clock) { request(builder(endpoints.getValue("jwks")).build()) }
+
+    internal fun logout(raw: String) = tokens.logout(raw)
+
+    fun begin(bootstrap: Boolean = false, confirmation: String? = null): Pair<String, String> {
+        if (bootstrap) {
+            val expected = requireNotNull(config.confirmation)
+            require(expected.length >= 32 && confirmation != null &&
+                MessageDigest.isEqual(expected.toByteArray(), confirmation.toByteArray()))
+        }
         val endpoint = endpoints.getValue("authorization")
         val state = Secrets.token()
         val verifier = Secrets.token()
+        val nonce = Secrets.token()
         val challenge = Base64.getUrlEncoder().withoutPadding().encodeToString(
             MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray()))
         synchronized(pending) {
             pending.values.removeIf { it.expires <= clock() }
             require(pending.size < 4096)
-            pending[state] = Pending(verifier, clock() + 300_000)
+            pending[state] = Pending(verifier, nonce, clock() + 300_000)
         }
         return state to ("$endpoint?" + form("client_id" to config.clientId, "redirect_uri" to config.callback,
-            "response_type" to "code", "scope" to "openid profile", "state" to state,
+            "response_type" to "code", "scope" to "openid profile", "state" to state, "nonce" to nonce,
             "code_challenge_method" to "S256", "code_challenge" to challenge))
     }
 
-    fun finish(cookie: String?, state: String?, code: String?): String {
+    internal fun finish(cookie: String?, state: String?, code: String?): Identity {
         require(state != null && state == cookie && !code.isNullOrBlank())
         val flow = requireNotNull(synchronized(pending) { pending.remove(state) })
         require(flow.expires > clock())
         val body = form("grant_type" to "authorization_code", "code" to code, "redirect_uri" to config.callback,
             "client_id" to config.clientId, "client_secret" to config.secret, "code_verifier" to flow.verifier)
-        val token = fetch(builder(endpoints.getValue("token")).header("Content-Type", "application/x-www-form-urlencoded")
-            .POST(HttpRequest.BodyPublishers.ofString(body))).field("access_token")
-        return fetch(builder(endpoints.getValue("userinfo")).header("Authorization", "Bearer $token")).field("sub")
+        val response = fetch(builder(endpoints.getValue("token")).header("Content-Type", "application/x-www-form-urlencoded")
+            .POST(HttpRequest.BodyPublishers.ofString(body)))
+        val token = response.string("access_token")
+        val identity = tokens.identity(response.string("id_token"), flow.nonce)
+        val subject = fetch(builder(endpoints.getValue("userinfo")).header("Authorization", "Bearer $token")).string("sub")
+        require(subject == identity.subject)
+        return identity
     }
 
     private fun builder(uri: URI) = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(10)).header("Accept", "application/json")
     private fun fetch(builder: HttpRequest.Builder) = Json.parseToJsonElement(request(builder.build())).jsonObject
-    private fun JsonObject.field(key: String): String {
-        val value = get(key) as JsonPrimitive
-        require(value.isString && value.content.isNotBlank())
-        return value.content
-    }
-
     private fun form(vararg fields: Pair<String, String>) = fields.joinToString("&") { (k, v) ->
         k + "=" + URLEncoder.encode(v, Charsets.UTF_8)
     }
