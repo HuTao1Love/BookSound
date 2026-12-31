@@ -44,12 +44,12 @@ fun Route.adminRoutes(ctx: ServerContext) {
         post(ApiPaths.ADMIN_USERS) {
             call.requireAdmin()
             val body = call.receive<UserCreateRequest>()
-            call.respond(HttpStatusCode.Created, io { ctx.auth.createUser(body.name, body.password, body.isAdmin) })
+            call.respond(HttpStatusCode.Created, io { ctx.auth.createUser(body.name, ctx.sso.config.issuer, body.subject, body.isAdmin) })
         }
         patch("${ApiPaths.ADMIN_USERS}/{id}") {
             call.requireAdmin()
             val body = call.receive<UserUpdateRequest>()
-            io { ctx.auth.updateUser(call.parameters["id"]!!, body.password, body.isAdmin) }
+            io { ctx.auth.updateUser(call.parameters["id"]!!, body.isAdmin) }
             call.respond(HttpStatusCode.NoContent)
         }
         delete("${ApiPaths.ADMIN_USERS}/{id}") {

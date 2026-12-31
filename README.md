@@ -116,15 +116,47 @@ The server is optional: the app works without it exactly as before. With it:
   (plain mp3 files the site's player lists with their lengths), checks them like a torrent's and makes one M4B with
   the site's details, cover and a chapter per file.
 
+### Configure authentik before upgrading
+
+BookSound requires SSO. Stop the old service and back up the entire data directory first.
+The first configured start clears local password hashes and revokes existing sessions and device tokens.
+For rollback, restore the backup with the previous server version.
+
+1. Create a confidential OAuth2/OpenID provider and application in authentik. Use the per-provider issuer,
+   a stable subject mode (e.g. hashed user ID), scopes `openid profile` and an exact redirect URI
+   `https://books.example.com/api/auth/callback`. Restrict access to the intended users.
+2. Get the administrator's exact `sub` from the provider's claim preview for that user.
+   Verify it before startup. Do not substitute a username or email.
+3. Put the following in a private file (mode 600), `deploy/booksound.env` for Compose or
+   `/etc/booksound.env` for systemd. The issuer must match discovery including the trailing slash.
+
+```ini
+BOOKSOUND_PUBLIC_URL=https://books.example.com
+BOOKSOUND_ISSUER=https://auth.example.com/application/o/booksound/
+BOOKSOUND_CLIENT_ID=replace-with-client-id
+BOOKSOUND_CLIENT_SECRET=replace-with-secret
+BOOKSOUND_ADMIN_SUB=replace-with-verified-sub
+# BOOKSOUND_ADMIN_NAME=exact-existing-admin-name
+```
+
+On first start the sole existing admin keeps their ID, name, permissions and progress. If there are multiple
+admins, set `BOOKSOUND_ADMIN_NAME` to select one. An empty database gets a new admin.
+After binding, remove the two bootstrap variables. Changing them does not reassign the account.
+To link another legacy account, use *Server → New user* with the existing name and verified subject.
+Its role is preserved. New names create new users. Unknown subjects are denied.
+
+Sign in on the website. From the account page generate a single-use code for each updated phone or watch
+(valid five minutes). The watch can also use its paired phone. Signing out ends the local session only.
+Revoke devices in BookSound when removing provider access, as existing sessions are independent.
+
 ### Run it
 
 **Docker** (amd64 and arm64; torrents need amd64, libtorrent has no arm64 Linux build):
 
 ```sh
 sudo mkdir -p /srv/booksound && sudo chown 1001:1001 /srv/booksound   # the container runs as uid 1001
-docker run -d --name booksound -p 8080:8080 -p 6881:6881 -p 6881:6881/udp \
+docker run --env-file deploy/booksound.env -d --name booksound -p 8080:8080 -p 6881:6881 -p 6881:6881/udp \
   -v /srv/booksound:/data ghcr.io/hutao1love/booksound-server:latest
-docker logs booksound 2>&1 | grep "setup token"
 ```
 
 or [`deploy/docker-compose.yml`](deploy/docker-compose.yml).
@@ -134,11 +166,9 @@ and a `booksound` service; run again to update):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/HuTao1Love/BookSound/main/deploy/lxc/install.sh | sh
-journalctl -u booksound | grep "setup token"
 ```
 
-Open `http://<server>:8080`, create the admin account with the setup token from the log, then add users on
-the *Server* page.
+Open the configured HTTPS address and sign in with authentik.
 
 Settings are environment variables (`/etc/booksound.env` for LXC):
 
@@ -168,9 +198,7 @@ The *Server* page shows the latest release and installs it with *Install update*
 
 ### Reaching it from the internet
 
-The server has its own accounts (Argon2id passwords, rotating tokens for the apps, an HttpOnly cookie for
-the browser, lockout after wrong passwords), so it needs no reverse proxy of its own. For HTTPS put any
-TLS-terminating reverse proxy in front of it:
+Put a TLS-terminating reverse proxy in front of BookSound.
 
 1. Proxy your domain, e.g. `books.example.com`, to the server's address and port `8080` over HTTP, and leave
    the proxy's own authorization **off** (the apps can't pass it).

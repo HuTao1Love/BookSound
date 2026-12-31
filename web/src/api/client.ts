@@ -64,11 +64,10 @@ export const api = {
 
 export const paths = {
   status: "/api/status",
-  setup: "/api/auth/setup",
-  webLogin: "/api/auth/web-login",
+  sso: "/api/auth/sso",
+  pairCode: "/api/auth/pair-code",
   logout: "/api/auth/logout",
   me: "/api/auth/me",
-  password: "/api/auth/password",
   devices: "/api/devices",
   books: "/api/books",
   book: (id: string) => `/api/books/${id}`,

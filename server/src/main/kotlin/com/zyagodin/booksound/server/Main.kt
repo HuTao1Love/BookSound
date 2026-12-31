@@ -2,6 +2,8 @@ package com.zyagodin.booksound.server
 
 import com.zyagodin.booksound.api.Features
 import com.zyagodin.booksound.server.auth.AuthService
+import com.zyagodin.booksound.server.auth.Authentik
+import com.zyagodin.booksound.server.auth.SsoConfig
 import com.zyagodin.booksound.server.db.Database
 import com.zyagodin.booksound.server.events.Events
 import com.zyagodin.booksound.server.http.adminRoutes
@@ -40,7 +42,7 @@ import kotlinx.coroutines.launch
 import org.slf4j.LoggerFactory
 
 /** Every service of a running server. */
-class ServerContext(val config: ServerConfig) : AutoCloseable {
+class ServerContext(val config: ServerConfig, val sso: Authentik) : AutoCloseable {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val db = Database(config.database)
     val events = Events()
@@ -71,7 +73,7 @@ class ServerContext(val config: ServerConfig) : AutoCloseable {
         if (!names.replace("-", "").equals("UTF8", ignoreCase = true)) {
             LoggerFactory.getLogger("BookSound").error("File names use $names, not UTF-8: books with non-Latin names will fail. Set LANG=C.UTF-8.")
         }
-        auth.init()
+        auth.init(sso.config)
         imports.start()
         torrents?.start()
         watch.start()
@@ -115,7 +117,7 @@ fun main() {
     config.createDirectories()
     val log = LoggerFactory.getLogger("BookSound")
     log.info("BookSound server {} — data in {}", config.version, config.dataDir)
-    val ctx = ServerContext(config)
+    val ctx = ServerContext(config, Authentik(SsoConfig.fromEnvironment()))
     ctx.start()
     if (!ctx.ffmpeg.available) log.warn("ffmpeg not found ({}): only AAC books can be imported", config.ffmpeg)
     embeddedServer(Netty, host = config.host, port = config.port) {

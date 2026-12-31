@@ -141,5 +141,11 @@ object Schema {
         """
         ALTER TABLE uploads ADD COLUMN device_id TEXT;
         """,
+        // 4: keep local IDs and all their foreign keys.
+        """
+        ALTER TABLE users ADD COLUMN issuer TEXT;
+        ALTER TABLE users ADD COLUMN subject TEXT;
+        CREATE UNIQUE INDEX users_identity ON users(issuer, subject);
+        """,
     )
 }

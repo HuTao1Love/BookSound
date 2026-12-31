@@ -5,7 +5,7 @@ import com.zyagodin.booksound.api.ApiPaths
 import com.zyagodin.booksound.api.ChangeSetDto
 import com.zyagodin.booksound.api.DeviceKind
 import com.zyagodin.booksound.api.LibraryEntryDto
-import com.zyagodin.booksound.api.LoginRequest
+import com.zyagodin.booksound.api.PairRequest
 import com.zyagodin.booksound.api.MetadataDto
 import com.zyagodin.booksound.api.MetadataPatch
 import com.zyagodin.booksound.api.PlaybackDto
@@ -14,7 +14,6 @@ import com.zyagodin.booksound.api.PushRequest
 import com.zyagodin.booksound.api.PushResponse
 import com.zyagodin.booksound.api.RefreshRequest
 import com.zyagodin.booksound.api.SessionDto
-import com.zyagodin.booksound.api.SetupRequest
 import com.zyagodin.booksound.api.StampDto
 import com.zyagodin.booksound.api.StatusDto
 import com.zyagodin.booksound.api.TokenResponse
@@ -23,7 +22,6 @@ import com.zyagodin.booksound.api.UploadDto
 import com.zyagodin.booksound.api.UploadKind
 import com.zyagodin.booksound.api.UploadResultDto
 import com.zyagodin.booksound.api.UserCreateRequest
-import com.zyagodin.booksound.api.WebLoginRequest
 import com.zyagodin.booksound.core.TestMedia
 import com.zyagodin.booksound.core.io.ByteArraySource
 import com.zyagodin.booksound.core.io.StreamSink
@@ -70,8 +68,8 @@ class ServerTest {
         dataDir = Files.createTempDirectory("booksound-test").toFile()
         val config = ServerConfig.fromEnvironment(mapOf("BOOKSOUND_DATA" to dataDir.absolutePath, "BOOKSOUND_TORRENTS" to "off"))
         config.createDirectories()
-        ctx = ServerContext(config)
-        ctx.auth.init()
+        ctx = ServerContext(config, testSso())
+        ctx.auth.init(testConfig)
         ctx.imports.start()
     }
 
@@ -93,13 +91,34 @@ class ServerTest {
         setBody(ApiJson.encodeToString(serializer, value))
     }
 
-    private suspend fun HttpClient.setupAndLogin(): TokenResponse {
-        val token = ctx.auth.setupToken!!
-        val setup = post(ApiPaths.SETUP) { json(SetupRequest.serializer(), SetupRequest(token, "admin", "correct horse")) }
-        assertEquals(HttpStatusCode.Created, setup.status)
-        val login = post(ApiPaths.LOGIN) { json(LoginRequest.serializer(), LoginRequest("admin", "correct horse", "Pixel", DeviceKind.PHONE)) }
+    private suspend fun ApplicationTestBuilder.webLogin(): String {
+        val browser = createClient { followRedirects = false }
+        val start = browser.get("/api/auth/sso")
+        val state = start.headers[HttpHeaders.SetCookie]!!.substringBefore(';')
+        assertTrue(start.headers[HttpHeaders.Location]!!.contains("code_challenge_method=S256"))
+        val callback = "/api/auth/callback?state=" + state.substringAfter('=') + "&code=abc"
+        val login = browser.get(callback) { header(HttpHeaders.Cookie, state) }
+        assertEquals("/", login.headers[HttpHeaders.Location])
+        val cookie = login.headers.getAll(HttpHeaders.SetCookie)!!.first { it.startsWith("bs_session=") }
+        assertTrue(cookie.contains("HttpOnly") && cookie.contains("Secure"))
+        return cookie.substringBefore(';')
+    }
+
+    private suspend fun ApplicationTestBuilder.setupAndLogin(): TokenResponse {
+        val session = webLogin()
+        val response = client.post(ApiPaths.PAIR_CODE) {
+            header(HttpHeaders.Cookie, session)
+            header(ApiPaths.CSRF_HEADER, "1")
+        }
+        val code = ApiJson.decodeFromString<Map<String, String>>(response.bodyAsText()).getValue("code")
+        val login = client.post(ApiPaths.PAIR) { json(PairRequest.serializer(), PairRequest(code, "Pixel", DeviceKind.PHONE)) }
         assertEquals(HttpStatusCode.OK, login.status)
         return login.body(TokenResponse.serializer())
+    }
+
+    private fun guestTokens(): TokenResponse {
+        val guest = ctx.auth.identity(testConfig.issuer, "guest-sub")
+        return ctx.auth.issueTokens(ctx.auth.createDevice(guest.id, "Guest", DeviceKind.PHONE, null), guest)
     }
 
     private fun HttpRequestBuilder.bearer(tokens: TokenResponse) = header(HttpHeaders.Authorization, "Bearer ${tokens.accessToken}")
@@ -115,16 +134,17 @@ class ServerTest {
     @Test
     fun `everything but the status needs a login`() = server {
         val status = client.get(ApiPaths.STATUS).body(StatusDto.serializer())
-        assertTrue(status.setupRequired)
+        assertTrue(!status.setupRequired)
         assertEquals(HttpStatusCode.Unauthorized, client.get(ApiPaths.BOOKS).status)
         assertEquals(HttpStatusCode.Unauthorized, client.get(ApiPaths.BOOKS) { header(HttpHeaders.Authorization, "Bearer nonsense") }.status)
-        val wrongSetup = client.post(ApiPaths.SETUP) { json(SetupRequest.serializer(), SetupRequest("wrong", "admin", "correct horse")) }
-        assertEquals(HttpStatusCode.Unauthorized, wrongSetup.status)
+        for (route in listOf("setup", "login", "web-login", "password")) {
+            assertEquals(HttpStatusCode.NotFound, client.post("/api/auth/$route").status)
+        }
     }
 
     @Test
     fun `login, refresh and revoke`() = server {
-        val tokens = client.setupAndLogin()
+        val tokens = setupAndLogin()
         assertEquals(HttpStatusCode.OK, client.get(ApiPaths.BOOKS) { bearer(tokens) }.status)
 
         val refreshed = client.post(ApiPaths.REFRESH) { json(RefreshRequest.serializer(), RefreshRequest(tokens.refreshToken)) }.body(TokenResponse.serializer())
@@ -141,22 +161,9 @@ class ServerTest {
     }
 
     @Test
-    fun `wrong passwords lock the account`() = server {
-        client.setupAndLogin()
-        repeat(5) {
-            assertEquals(HttpStatusCode.Unauthorized, client.post(ApiPaths.LOGIN) { json(LoginRequest.serializer(), LoginRequest("admin", "wrong", "x", DeviceKind.PHONE)) }.status)
-        }
-        val locked = client.post(ApiPaths.LOGIN) { json(LoginRequest.serializer(), LoginRequest("admin", "correct horse", "x", DeviceKind.PHONE)) }
-        assertEquals(HttpStatusCode.TooManyRequests, locked.status)
-    }
-
-    @Test
     fun `web session needs the csrf header to change things`() = server {
-        client.setupAndLogin()
-        val login = client.post(ApiPaths.WEB_LOGIN) { json(WebLoginRequest.serializer(), WebLoginRequest("admin", "correct horse")) }
-        val cookie = login.headers.getAll(HttpHeaders.SetCookie)!!.first { it.startsWith("bs_session=") }
-        assertTrue(cookie.contains("HttpOnly"))
-        val session = cookie.substringBefore(';')
+        val session = webLogin()
+        assertEquals(HttpStatusCode.Unauthorized, client.post(ApiPaths.PAIR_CODE) { header(HttpHeaders.Cookie, session) }.status)
         assertEquals(HttpStatusCode.OK, client.get(ApiPaths.ME) { header(HttpHeaders.Cookie, session) }.status)
         val push = PushRequest(ChangeSetDto())
         assertEquals(HttpStatusCode.Unauthorized, client.post(ApiPaths.SYNC_PUSH) { header(HttpHeaders.Cookie, session); json(PushRequest.serializer(), push) }.status)
@@ -165,7 +172,7 @@ class ServerTest {
 
     @Test
     fun `uploaded book is served with ranges, synced per user and retagged`() = server {
-        val tokens = client.setupAndLogin()
+        val tokens = setupAndLogin()
         val id = "11111111-2222-3333-4444-555555555555"
         val bytes = bookFile(id, "My Book")
 
@@ -205,8 +212,8 @@ class ServerTest {
         val again = client.get(ApiPaths.SYNC_PULL + "?since=${pull.cursor}") { bearer(tokens) }.body(PullResponse.serializer())
         assertTrue(again.changes.books.isEmpty() && again.changes.playback.isEmpty())
 
-        client.post(ApiPaths.ADMIN_USERS) { bearer(tokens); json(UserCreateRequest.serializer(), UserCreateRequest("guest", "guest password")) }
-        val guest = client.post(ApiPaths.LOGIN) { json(LoginRequest.serializer(), LoginRequest("guest", "guest password", "Web", DeviceKind.PHONE)) }.body(TokenResponse.serializer())
+        client.post(ApiPaths.ADMIN_USERS) { bearer(tokens); json(UserCreateRequest.serializer(), UserCreateRequest("guest", "guest-sub")) }
+        val guest = guestTokens()
         val guestPull = client.get(ApiPaths.SYNC_PULL + "?since=0") { bearer(guest) }.body(PullResponse.serializer())
         assertEquals(1, guestPull.changes.books.size)
         assertTrue(guestPull.changes.playback.isEmpty())
@@ -237,12 +244,12 @@ class ServerTest {
 
     @Test
     fun `reset playback clears only the caller progress and appears in sync`() = server {
-        val admin = client.setupAndLogin()
+        val admin = setupAndLogin()
         val id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
         File(dataDir, "library/Reset.m4b").writeBytes(bookFile(id, "Reset"))
         ctx.library.scan()
-        client.post(ApiPaths.ADMIN_USERS) { bearer(admin); json(UserCreateRequest.serializer(), UserCreateRequest("guest", "guest password")) }
-        val guest = client.post(ApiPaths.LOGIN) { json(LoginRequest.serializer(), LoginRequest("guest", "guest password", "Web", DeviceKind.WEB)) }.body(TokenResponse.serializer())
+        client.post(ApiPaths.ADMIN_USERS) { bearer(admin); json(UserCreateRequest.serializer(), UserCreateRequest("guest", "guest-sub")) }
+        val guest = guestTokens()
         val recent = System.currentTimeMillis()
         val original = PlaybackDto(id, 800, 1.5f, true, recent, StampDto(7, recent, "other-device"))
         ctx.library.repo.savePlayback(admin.user.id, original)
@@ -267,7 +274,7 @@ class ServerTest {
 
     @Test
     fun `books copied into the folder are found by a scan`() = server {
-        val tokens = client.setupAndLogin()
+        val tokens = setupAndLogin()
         val dir = File(dataDir, "library/Someone/Series").apply { mkdirs() }
         File(dir, "Found.m4b").writeBytes(bookFile("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "Found"))
         val result = ctx.library.scan()

@@ -13,15 +13,15 @@ import java.io.File
 /** Every type the web app reads or sends; the types they refer to are found from these. */
 private val roots: List<KSerializer<*>> = listOf(
     serializer<StatusDto>(), serializer<ErrorDto>(),
-    serializer<SetupRequest>(), serializer<LoginRequest>(), serializer<TokenResponse>(), serializer<RefreshRequest>(),
-    serializer<WebLoginRequest>(), serializer<SessionDto>(), serializer<DeviceDto>(), serializer<WatchDeviceRequest>(),
+    serializer<PairRequest>(), serializer<TokenResponse>(), serializer<RefreshRequest>(),
+    serializer<SessionDto>(), serializer<DeviceDto>(), serializer<WatchDeviceRequest>(),
     serializer<BookDto>(), serializer<PlaybackDto>(), serializer<PreferencesDto>(), serializer<LibraryEntryDto>(),
     serializer<MetadataPatch>(), serializer<PullResponse>(), serializer<PushRequest>(), serializer<PushResponse>(),
     serializer<UploadCreateRequest>(), serializer<UploadDto>(), serializer<UploadResultDto>(),
     serializer<ImportFromUploadsRequest>(), serializer<ImportJobDto>(),
     serializer<AddTorrentRequest>(), serializer<TorrentDto>(), serializer<TorrentReviewRequest>(),
     serializer<WatchProfileDto>(), serializer<WatchFileStatusDto>(), serializer<ServerSettingsDto>(),
-    serializer<UserCreateRequest>(), serializer<UserUpdateRequest>(), serializer<PasswordChangeRequest>(),
+    serializer<UserCreateRequest>(), serializer<UserUpdateRequest>(),
     serializer<RescanResultDto>(), serializer<EventDto>(), serializer<ServerUpdateDto>(),
     serializer<MetadataSearchRequest>(), serializer<MetadataSearchResponse>(), serializer<SiteImportRequest>(),
 )

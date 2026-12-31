@@ -20,10 +20,8 @@ val ApiJson = Json {
 
 object ApiPaths {
     const val STATUS = "/api/status"
-    const val SETUP = "/api/auth/setup"
-    const val LOGIN = "/api/auth/login"
-    const val WEB_LOGIN = "/api/auth/web-login"
-    const val PASSWORD = "/api/auth/password"
+    const val PAIR = "/api/auth/pair"
+    const val PAIR_CODE = "/api/auth/pair-code"
     const val REFRESH = "/api/auth/refresh"
     const val LOGOUT = "/api/auth/logout"
     const val ME = "/api/auth/me"
@@ -63,7 +61,7 @@ object ApiPaths {
 data class StatusDto(
     val serverVersion: String,
     val apiVersion: Int,
-    /** No account exists yet: the first one is created with the setup token from the server's log. */
+    /** Compatibility with pre-SSO clients. Always false. */
     val setupRequired: Boolean,
     /** Optional parts this server has, see [Features]. */
     val features: List<String>,
@@ -89,7 +87,6 @@ object ErrorCodes {
     const val CONFLICT = "conflict"
     const val INVALID_CREDENTIALS = "invalid_credentials"
     const val TOO_MANY_ATTEMPTS = "too_many_attempts"
-    const val SETUP_DONE = "setup_done"
     const val PENDING = "pending"
     const val EXPIRED = "expired"
     const val NOT_AUDIOBOOK = "not_audiobook"
@@ -106,12 +103,8 @@ enum class DeviceKind { PHONE, WATCH, WEB }
 data class UserDto(val id: String, val name: String, val isAdmin: Boolean)
 
 @Serializable
-data class SetupRequest(val setupToken: String, val username: String, val password: String)
-
-@Serializable
-data class LoginRequest(
-    val username: String,
-    val password: String,
+data class PairRequest(
+    val code: String,
     val deviceName: String,
     val deviceKind: DeviceKind,
     /** The device's sync id, used as `updatedBy` in its changes; the server makes one when absent. */
@@ -130,10 +123,6 @@ data class TokenResponse(
 
 @Serializable
 data class RefreshRequest(val refreshToken: String)
-
-/** Web login: the session is a cookie, so no tokens are returned. */
-@Serializable
-data class WebLoginRequest(val username: String, val password: String)
 
 @Serializable
 data class SessionDto(val user: UserDto, val deviceId: String)
@@ -414,13 +403,10 @@ data class ServerSettingsDto(
 )
 
 @Serializable
-data class UserCreateRequest(val name: String, val password: String, val isAdmin: Boolean = false)
+data class UserCreateRequest(val name: String, val subject: String, val isAdmin: Boolean = false)
 
 @Serializable
-data class UserUpdateRequest(val password: String? = null, val isAdmin: Boolean? = null)
-
-@Serializable
-data class PasswordChangeRequest(val currentPassword: String, val newPassword: String)
+data class UserUpdateRequest(val isAdmin: Boolean? = null)
 
 @Serializable
 data class RescanResultDto(val added: Int, val relinked: Int, val missing: Int)

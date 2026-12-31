@@ -1,7 +1,7 @@
 import { Alert, Button, Card, CardContent, IconButton, List, ListItem, ListItemText, Stack, TextField, Typography } from "@mui/material";
 import LogoutIcon from "@mui/icons-material/Logout";
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, paths } from "../api/client";
 import { keys, useDevices } from "../api/hooks";
@@ -12,8 +12,13 @@ export default function AccountPage({ session }: { session: SessionDto }) {
   const { t, i18n } = useTranslation();
   const devices = useDevices();
   const client = useQueryClient();
-  const [passwords, setPasswords] = useState({ current: "", next: "" });
-  const [passwordResult, setPasswordResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [code, setCode] = useState("");
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (!code) return;
+    const timeout = window.setTimeout(() => setCode(""), 300_000);
+    return () => window.clearTimeout(timeout);
+  }, [code]);
   const when = (ms: number) => new Date(ms).toLocaleString(i18n.language);
 
   const signOut = async () => {
@@ -54,19 +59,19 @@ export default function AccountPage({ session }: { session: SessionDto }) {
       <Card variant="outlined">
         <CardContent>
           <Stack spacing={1.5} sx={{ maxWidth: 360 }}>
-            <Typography variant="h6">{t("account.password")}</Typography>
-            {passwordResult && <Alert severity={passwordResult.ok ? "success" : "error"}>{passwordResult.text}</Alert>}
-            <TextField size="small" type="password" label={t("account.currentPassword")} autoComplete="current-password" value={passwords.current} onChange={(e) => setPasswords({ ...passwords, current: e.target.value })} />
-            <TextField size="small" type="password" label={t("account.newPassword")} autoComplete="new-password" helperText={t("login.passwordHint")} value={passwords.next} onChange={(e) => setPasswords({ ...passwords, next: e.target.value })} />
-            <Button variant="contained" disabled={!passwords.current || passwords.next.length < 8} onClick={async () => {
+            <Typography variant="h6">{t("account.pair")}</Typography>
+            <Typography color="text.secondary">{t("account.pairHint")}</Typography>
+            {error && <Alert severity="error">{error}</Alert>}
+            {code && <TextField value={code} slotProps={{ input: { readOnly: true } }} onFocus={(e) => e.target.select()} />}
+            <Button variant="contained" onClick={async () => {
+              setError("");
+              setCode("");
               try {
-                await api.post(paths.password, { currentPassword: passwords.current, newPassword: passwords.next });
-                setPasswordResult({ ok: true, text: t("account.changed") });
-                setPasswords({ current: "", next: "" });
+                setCode((await api.post<{ code: string }>(paths.pairCode)).code);
               } catch (e) {
-                setPasswordResult({ ok: false, text: e instanceof Error ? e.message : String(e) });
+                setError(e instanceof Error ? e.message : String(e));
               }
-            }} sx={{ alignSelf: "flex-start" }}>{t("common.save")}</Button>
+            }}>{t("account.generateCode")}</Button>
           </Stack>
         </CardContent>
       </Card>

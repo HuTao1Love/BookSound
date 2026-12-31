@@ -1,5 +1,4 @@
 import DeleteIcon from "@mui/icons-material/Delete";
-import KeyIcon from "@mui/icons-material/Key";
 import {
   Alert, Button, Card, CardContent, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, List, ListItem,
   LinearProgress, ListItemText, MenuItem, Stack, Switch, TextField, Typography,
@@ -10,7 +9,7 @@ import { useTranslation } from "react-i18next";
 import { api, paths } from "../api/client";
 import { PageHeader } from "../components/Ui";
 import { keys, useServerUpdate, useSettings, useUsers, useWatchProfiles } from "../api/hooks";
-import type { RescanResultDto, ServerSettingsDto, ServerUpdateDto, StatusDto, UserDto, WatchProfileDto, WatchProfileMode } from "../api/types.gen";
+import type { RescanResultDto, ServerSettingsDto, ServerUpdateDto, StatusDto, WatchProfileDto, WatchProfileMode } from "../api/types.gen";
 
 export default function AdminPage() {
   const { t } = useTranslation();
@@ -29,10 +28,8 @@ function UsersCard() {
   const { t } = useTranslation();
   const users = useUsers();
   const client = useQueryClient();
-  const [form, setForm] = useState({ name: "", password: "", isAdmin: false });
+  const [form, setForm] = useState({ name: "", subject: "", isAdmin: false });
   const [error, setError] = useState<string | null>(null);
-  const [passwordFor, setPasswordFor] = useState<UserDto | null>(null);
-  const [newPassword, setNewPassword] = useState("");
   const refresh = () => client.invalidateQueries({ queryKey: keys.users });
   const run = async (action: () => Promise<unknown>) => {
     try {
@@ -52,7 +49,6 @@ function UsersCard() {
           {users.data?.map((u) => (
             <ListItem key={u.id} disableGutters secondaryAction={
               <>
-                <IconButton aria-label={t("admin.resetPassword")} onClick={() => setPasswordFor(u)}><KeyIcon /></IconButton>
                 <IconButton aria-label={t("common.delete")} onClick={() => void run(() => api.delete(`${paths.users}/${u.id}`))}><DeleteIcon /></IconButton>
               </>
             }>
@@ -68,28 +64,14 @@ function UsersCard() {
         <Typography variant="subtitle2" sx={{ mt: 1 }}>{t("admin.newUser")}</Typography>
         <Stack direction={{ xs: "column", sm: "row" }} spacing={1} sx={{ mt: 1, alignItems: { sm: "center" } }}>
           <TextField size="small" label={t("login.username")} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-          <TextField size="small" type="password" label={t("login.password")} autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+          <TextField size="small" label="authentik sub" autoComplete="off" value={form.subject} onChange={(e) => setForm({ ...form, subject: e.target.value })} />
           <FormControlLabel control={<Checkbox checked={form.isAdmin} onChange={(e) => setForm({ ...form, isAdmin: e.target.checked })} />} label={t("admin.isAdmin")} />
-          <Button variant="contained" disabled={!form.name.trim() || form.password.length < 8} onClick={() => void run(async () => {
+          <Button variant="contained" disabled={!form.name.trim() || !form.subject.trim()} onClick={() => void run(async () => {
             await api.post(paths.users, form);
-            setForm({ name: "", password: "", isAdmin: false });
+            setForm({ name: "", subject: "", isAdmin: false });
           })}>{t("common.add")}</Button>
         </Stack>
       </CardContent>
-      <Dialog open={!!passwordFor} onClose={() => setPasswordFor(null)}>
-        <DialogTitle>{t("admin.resetPassword")}: {passwordFor?.name}</DialogTitle>
-        <DialogContent>
-          <TextField autoFocus fullWidth type="password" autoComplete="new-password" label={t("account.newPassword")} helperText={t("login.passwordHint")} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} sx={{ mt: 1 }} />
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setPasswordFor(null)}>{t("common.cancel")}</Button>
-          <Button variant="contained" disabled={newPassword.length < 8} onClick={() => void run(async () => {
-            await api.patch(`${paths.users}/${passwordFor!.id}`, { password: newPassword });
-            setPasswordFor(null);
-            setNewPassword("");
-          })}>{t("common.save")}</Button>
-        </DialogActions>
-      </Dialog>
     </Card>
   );
 }

@@ -38,12 +38,11 @@
     <string name="server_phone_missing">Телефон с BookSound недоступен.</string>
     <string name="server_sign_in_watch">Войти на часах</string>
     <string name="server_address">Адрес сервера</string>
-    <string name="server_user">Имя пользователя</string>
-    <string name="server_password">Пароль</string>
+    <string name="server_code">Код из профиля BookSound в браузере</string>
     <string name="server_sign_in">Войти</string>
     <string name="server_signing_in">Вход…</string>
     <string name="server_cancel">Отмена</string>
-    <string name="server_wrong_password">Неверное имя или пароль</string>
+    <string name="server_wrong_code">Код неверный или устарел</string>
     <string name="server_too_many_attempts">Слишком много попыток, попробуйте позже</string>
     <string name="server_unreachable">Сервер недоступен. Проверьте адрес и Wi-Fi или LTE на часах.</string>
     <string name="server_sign_out_confirm">Нажмите ещё раз, чтобы выйти</string>

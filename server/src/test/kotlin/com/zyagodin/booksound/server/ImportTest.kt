@@ -36,7 +36,7 @@ class ImportTest {
         dataDir = Files.createTempDirectory("booksound-import").toFile()
         val config = ServerConfig.fromEnvironment(mapOf("BOOKSOUND_DATA" to dataDir.absolutePath, "BOOKSOUND_TORRENTS" to "off"))
         config.createDirectories()
-        ctx = ServerContext(config)
+        ctx = ServerContext(config, testSso())
         ctx.imports.start()
         ctx.watch.start()
     }

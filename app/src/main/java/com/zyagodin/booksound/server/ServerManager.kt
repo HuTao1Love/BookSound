@@ -201,9 +201,9 @@ class ServerManager(
 
     // --------------------------------------------------------------------------------- account
 
-    suspend fun signIn(url: String, user: String, password: String) {
+    suspend fun signIn(url: String, code: String) {
         val name = listOfNotNull(Build.MANUFACTURER.replaceFirstChar { it.uppercase() }, Build.MODEL).distinct().joinToString(" ")
-        client.login(url, user, password, name, DeviceKind.PHONE, library.device().value)
+        client.login(url, code, name, DeviceKind.PHONE, library.device().value)
         store.clear()
         _info.value = null
         requestSync()

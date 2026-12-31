@@ -14,15 +14,8 @@ export interface ErrorDto {
   message?: string | null;
 }
 
-export interface SetupRequest {
-  setupToken: string;
-  username: string;
-  password: string;
-}
-
-export interface LoginRequest {
-  username: string;
-  password: string;
+export interface PairRequest {
+  code: string;
   deviceName: string;
   deviceKind: DeviceKind;
   deviceId?: string | null;
@@ -46,11 +39,6 @@ export interface UserDto {
 
 export interface RefreshRequest {
   refreshToken: string;
-}
-
-export interface WebLoginRequest {
-  username: string;
-  password: string;
 }
 
 export interface SessionDto {
@@ -285,18 +273,12 @@ export interface ServerSettingsDto {
 
 export interface UserCreateRequest {
   name: string;
-  password: string;
+  subject: string;
   isAdmin?: boolean;
 }
 
 export interface UserUpdateRequest {
-  password?: string | null;
   isAdmin?: boolean | null;
-}
-
-export interface PasswordChangeRequest {
-  currentPassword: string;
-  newPassword: string;
 }
 
 export interface RescanResultDto {
