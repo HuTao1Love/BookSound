@@ -95,19 +95,20 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk "BookSound-$VERSION_NAME.apk"
           cp wear/build/outputs/apk/release/wear-release.apk "BookSound-Watch-$VERSION_NAME.apk"
           cp server/build/distributions/booksound-server.tar.gz "BookSound-Server-$VERSION_NAME.tar.gz"
+          sha256sum "BookSound-Server-$VERSION_NAME.tar.gz" > SHA256SUMS
 
       - name: Attach the APK to the release
         if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" "BookSound-$VERSION_NAME.apk" "BookSound-Watch-$VERSION_NAME.apk" "BookSound-Server-$VERSION_NAME.tar.gz" --clobber
+        run: gh release upload "${{ github.event.release.tag_name }}" "BookSound-$VERSION_NAME.apk" "BookSound-Watch-$VERSION_NAME.apk" "BookSound-Server-$VERSION_NAME.tar.gz" SHA256SUMS --clobber
 
       - name: Publish a release for the push to main
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$VERSION_NAME" "BookSound-$VERSION_NAME.apk" "BookSound-Watch-$VERSION_NAME.apk" "BookSound-Server-$VERSION_NAME.tar.gz" \
+          gh release create "$VERSION_NAME" "BookSound-$VERSION_NAME.apk" "BookSound-Watch-$VERSION_NAME.apk" "BookSound-Server-$VERSION_NAME.tar.gz" SHA256SUMS \
             --target "${{ github.sha }}" \
             --title "BookSound $VERSION_NAME" \
             --generate-notes
@@ -143,7 +144,11 @@ jobs:
         if: github.event_name != 'workflow_dispatch'
         run: |
           IMAGE="ghcr.io/$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')/booksound-server"
-          docker run -d --name booksound -p 8080:8080 "$IMAGE:$VERSION_NAME"
+          docker run -d --name booksound -p 127.0.0.1:8080:8080 \
+            -e BOOKSOUND_ISSUER=https://id.invalid/ -e BOOKSOUND_PUBLIC_URL=https://books.invalid \
+            -e BOOKSOUND_CLIENT_ID=smoke -e BOOKSOUND_CLIENT_SECRET=smoke \
+            -e BOOKSOUND_ADMIN_SUB=smoke -e BOOKSOUND_ADMIN_CONFIRMATION="$(openssl rand -hex 32)" \
+            "$IMAGE:$VERSION_NAME"
           for i in $(seq 1 30); do curl -fsS localhost:8080/api/status && exit 0; sleep 2; done
           docker logs booksound
           exit 1
@@ -156,3 +161,4 @@ jobs:
           path: |
             BookSound-*.apk
             BookSound-Server-*.tar.gz
+            SHA256SUMS

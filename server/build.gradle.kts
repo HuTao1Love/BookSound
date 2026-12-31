@@ -94,6 +94,10 @@ tasks.named<JavaExec>("run") {
 // server's user couldn't read them. Everything is readable; the start scripts keep their 0755.
 distributions.named("main") {
     contents {
+        from(rootProject.file("deploy/lxc")) {
+            include("booksound*.service", "booksound-update.path", "booksound-update.sh", "install.sh")
+            into("lxc")
+        }
         filePermissions { unix("rw-r--r--") }
         dirPermissions { unix("rwxr-xr-x") }
     }

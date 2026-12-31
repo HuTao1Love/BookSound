@@ -15,7 +15,12 @@ internal fun JsonObject.string(key: String): String {
     return value.content
 }
 
-private fun JsonObject.optional(key: String) = if (containsKey(key)) string(key) else null
+private fun JsonObject.optional(key: String): String? {
+    val value = get(key) ?: return null
+    if (value is JsonNull) return null
+    require(value is JsonPrimitive && value.isString)
+    return value.content.takeIf { it.isNotBlank() }
+}
 private fun JsonObject.seconds(key: String) = getValue(key).jsonPrimitive.also { require(!it.isString) }.long
 
 /** Only accept the configured provider's RSA signing keys. No key URLs from incoming tokens. */
@@ -24,20 +29,34 @@ internal class OidcTokens(
     private val clock: () -> Long,
     private val fetchKeys: () -> String,
 ) {
-    private var keys: JsonWebKeySet? = null
-    private var loadedAt = 0L
+    private data class Keys(val loaded: Long, val byId: Map<String, RSAPublicKey>)
+    @Volatile private var keys: Keys? = null
+    private val refreshLock = Any()
+    private var attemptedAt: Long? = null
 
-    @Synchronized
+    private fun cached(kid: String): RSAPublicKey? =
+        keys?.takeIf { clock() - it.loaded < 300_000 }?.byId?.get(kid)
+
     private fun signingKey(kid: String): RSAPublicKey {
-        val age = clock() - loadedAt
-        if (keys == null || age >= 300_000 || (age >= 10_000 && keys!!.jsonWebKeys.none { it.keyId == kid })) {
-            keys = JsonWebKeySet(fetchKeys())
-            loadedAt = clock()
+        cached(kid)?.let { return it }
+        return synchronized(refreshLock) {
+            cached(kid)?.let { return it }
+            val now = clock()
+            val expired = keys?.let { now - it.loaded >= 300_000 } ?: true
+            val cooldown = if (expired) 10_000 else 60_000
+            require(attemptedAt?.let { now - it >= cooldown } != false)
+            attemptedAt = now
+            val valid = JsonWebKeySet(fetchKeys()).jsonWebKeys.filter {
+                it.keyId != null && it.use in listOf(null, "sig") && it.algorithm in listOf(null, "RS256") &&
+                    it.key is RSAPublicKey
+            }.groupBy { it.keyId }.mapNotNull { (id, matches) ->
+                val key = matches.singleOrNull()?.key as? RSAPublicKey ?: return@mapNotNull null
+                if (key.modulus.bitLength() >= 2048) id to key else null
+            }.toMap()
+            require(valid.isNotEmpty())
+            keys = Keys(clock(), valid)
+            requireNotNull(valid[kid])
         }
-        val jwk = keys!!.jsonWebKeys.single {
-            it.keyId == kid && it.use in listOf(null, "sig") && it.algorithm in listOf(null, "RS256")
-        }
-        return (jwk.key as RSAPublicKey).also { require(it.modulus.bitLength() >= 2048) }
     }
 
     private fun verify(raw: String, logout: Boolean): JsonObject {
@@ -66,7 +85,7 @@ internal class OidcTokens(
 
     fun identity(raw: String, nonce: String): Identity {
         val claims = verify(raw, logout = false)
-        require("events" !in claims && claims.string("nonce") == nonce)
+        require("events" !in claims && sameSecret(nonce, claims.string("nonce")))
         return Identity(claims.string("sub"), claims.optional("sid"))
     }
 
