@@ -65,7 +65,6 @@ export const api = {
 export const paths = {
   status: "/api/status",
   sso: "/api/auth/sso",
-  pairCode: "/api/auth/pair-code",
   logout: "/api/auth/logout",
   me: "/api/auth/me",
   devices: "/api/devices",

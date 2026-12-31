@@ -2,6 +2,7 @@ package com.zyagodin.booksound.server.auth
 
 import com.zyagodin.booksound.api.DeviceDto
 import com.zyagodin.booksound.api.DeviceKind
+import com.zyagodin.booksound.api.PhoneExchangeRequest
 import com.zyagodin.booksound.api.TokenResponse
 import com.zyagodin.booksound.api.UserDto
 import com.zyagodin.booksound.server.db.Database
@@ -85,6 +86,7 @@ class AuthService(private val db: Database, private val clock: () -> Long = Syst
         if (queryOne("SELECT 1 FROM users WHERE id = ?", userId) { 1 } == null) throw AuthException("not_found")
         update("UPDATE devices SET revoked_at = ?, previous_refresh_hash = NULL WHERE user_id = ? AND revoked_at IS NULL", clock(), userId)
         update("DELETE FROM tokens WHERE device_id IN (SELECT id FROM devices WHERE user_id = ?)", userId)
+        synchronized(grants) { grants.values.removeIf { it.userId == userId } }
         invalidateCache()
         Unit
     }
@@ -99,6 +101,9 @@ class AuthService(private val db: Database, private val clock: () -> Long = Syst
         } else {
             queryOne("SELECT u.id FROM users u JOIN devices d ON u.id = d.user_id WHERE u.issuer = ? AND d.oidc_sid = ?",
                 issuer, message.sid) { it.getString(1) }
+                ?: synchronized(grants) {
+                    grants.values.firstOrNull { it.issuer == issuer && it.identity.sid == message.sid }?.userId
+                }
         }
         if (id != null) revokeAll(id)
     }
@@ -161,31 +166,44 @@ class AuthService(private val db: Database, private val clock: () -> Long = Syst
         if (admins == listOf(userId)) throw AuthException("conflict", "The last admin can't be removed")
     }
 
-    private data class Pairing(val session: String, val expires: Long)
-    private val codes = mutableMapOf<String, Pairing>()
+    // Always take the database transaction lock before the grants lock, including during revocation.
+    private data class Grant(
+        val userId: String, val issuer: String, val identity: Identity, val challenge: String, val expires: Long,
+    )
+    private val grants = LinkedHashMap<String, Grant>()
 
-    @Synchronized
-    fun pairingCode(principal: Principal): String {
-        if (!principal.viaCookie) throw AuthException("forbidden")
-        codes.values.removeIf { it.expires <= clock() || it.session == principal.deviceId }
-        val code = Secrets.token().take(12)
-        codes[Secrets.tokenHash(code)] = Pairing(principal.deviceId, clock() + 300_000)
-        return code
+    internal fun phoneCode(issuer: String, identity: Identity, phone: Authentik.Phone): String = db.tx {
+        val user = this@AuthService.identity(issuer, identity.subject)
+        val now = clock()
+        val code = Secrets.token()
+        synchronized(grants) {
+            grants.values.removeIf { it.expires <= now }
+            if (grants.size >= 4096) grants.remove(grants.keys.first())
+            grants[Secrets.tokenHash(code)] = Grant(user.id, issuer, identity, phone.challenge, now + 60_000)
+        }
+        code
     }
 
-    @Synchronized
-    fun pair(code: String, name: String, kind: DeviceKind, syncId: String?): TokenResponse {
-        if (kind == DeviceKind.WEB) throw AuthException("bad_request")
-        val grant = codes.remove(Secrets.tokenHash(code)) ?: throw AuthException("invalid_credentials")
-        if (grant.expires <= clock()) throw AuthException("invalid_credentials")
-        return db.tx {
-            val user = queryOne("""SELECT u.id, u.name, u.is_admin FROM users u JOIN devices d ON u.id = d.user_id
-                JOIN tokens t ON t.device_id = d.id WHERE d.id = ? AND d.revoked_at IS NULL AND u.subject IS NOT NULL
-                AND t.kind = 'SESSION' AND t.expires_at > ?""", grant.session, clock()) {
-                UserDto(it.str("id")!!, it.str("name")!!, it.bool("is_admin"))
-            } ?: throw AuthException("invalid_credentials")
-            issueTokens(createDevice(user.id, name, kind, syncId), user)
+    internal fun exchangePhone(body: PhoneExchangeRequest): TokenResponse = db.tx {
+        if (body.code.length != 43 || body.verifier.length != 43) throw AuthException("invalid_credentials")
+        val hash = Secrets.tokenHash(body.code)
+        val challenge = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
+            java.security.MessageDigest.getInstance("SHA-256").digest(body.verifier.toByteArray(Charsets.UTF_8)))
+        val grant = synchronized(grants) {
+            val current = grants[hash] ?: throw AuthException("invalid_credentials")
+            if (current.expires <= clock()) {
+                grants.remove(hash)
+                throw AuthException("invalid_credentials")
+            }
+            if (!sameSecret(current.challenge, challenge)) throw AuthException("invalid_credentials")
+            grants.remove(hash)
+            current
         }
+        val user = identity(grant.issuer, grant.identity.subject)
+        if (user.id != grant.userId) throw AuthException("invalid_credentials")
+        val device = createDevice(user.id, body.deviceName, DeviceKind.PHONE, body.deviceId)
+        update("UPDATE devices SET oidc_sid = ? WHERE id = ?", grant.identity.sid, device)
+        issueTokens(device, user)
     }
 
     // ----------------------------------------------------------------------------------- devices

@@ -1,7 +1,7 @@
-import { Alert, Button, Card, CardContent, IconButton, List, ListItem, ListItemText, Stack, TextField, Typography } from "@mui/material";
+import { Alert, Button, Card, CardContent, IconButton, List, ListItem, ListItemText, Stack, Typography } from "@mui/material";
 import LogoutIcon from "@mui/icons-material/Logout";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, ApiError, paths } from "../api/client";
 import { keys, useDevices } from "../api/hooks";
@@ -12,17 +12,10 @@ export default function AccountPage({ session }: { session: SessionDto }) {
   const { t, i18n } = useTranslation();
   const devices = useDevices();
   const client = useQueryClient();
-  const [code, setCode] = useState("");
   const [error, setError] = useState("");
-  useEffect(() => {
-    if (!code) return;
-    const timeout = window.setTimeout(() => setCode(""), 300_000);
-    return () => window.clearTimeout(timeout);
-  }, [code]);
   const when = (ms: number) => new Date(ms).toLocaleString(i18n.language);
 
   const signOut = async () => {
-    setCode("");
     try {
       await api.post(paths.logout);
     } catch (e) {
@@ -65,24 +58,6 @@ export default function AccountPage({ session }: { session: SessionDto }) {
         </CardContent>
       </Card>
 
-      <Card variant="outlined">
-        <CardContent>
-          <Stack spacing={1.5} sx={{ maxWidth: 360 }}>
-            <Typography variant="h6">{t("account.pair")}</Typography>
-            <Typography color="text.secondary">{t("account.pairHint")}</Typography>
-            {code && <TextField value={code} slotProps={{ input: { readOnly: true } }} onFocus={(e) => e.target.select()} />}
-            <Button variant="contained" onClick={async () => {
-              setError("");
-              setCode("");
-              try {
-                setCode((await api.post<{ code: string }>(paths.pairCode)).code);
-              } catch (e) {
-                setError(e instanceof Error ? e.message : String(e));
-              }
-            }}>{t("account.generateCode")}</Button>
-          </Stack>
-        </CardContent>
-      </Card>
     </Stack>
   );
 }

@@ -13,7 +13,7 @@ import com.zyagodin.booksound.api.API_VERSION
 import com.zyagodin.booksound.api.ApiJson
 import com.zyagodin.booksound.api.ApiPaths
 import com.zyagodin.booksound.api.BookDto
-import com.zyagodin.booksound.api.DeviceKind
+import com.zyagodin.booksound.api.PhoneExchangeRequest
 import com.zyagodin.booksound.api.EventTypes
 import com.zyagodin.booksound.api.TokenResponse
 import com.zyagodin.booksound.api.UploadKind
@@ -201,9 +201,79 @@ class ServerManager(
 
     // --------------------------------------------------------------------------------- account
 
-    suspend fun signIn(url: String, code: String) {
+    // This private preference file is excluded from backup and device transfer. Survives process death in the browser.
+    private val pending = context.getSharedPreferences("server_account", Context.MODE_PRIVATE)
+    private val loginGate = PhoneLoginGate()
+    val exchanging: StateFlow<Boolean> = loginGate.exchanging
+
+    init {
+        scope.launch(Dispatchers.IO) {
+            synchronized(pending) {
+                if (pending.contains("sso_started") && !PhoneLogin.isFresh(pending.getLong("sso_started", 0), System.currentTimeMillis())) {
+                    clearPending()
+                }
+            }
+        }
+    }
+
+    private fun clearPending() = pending.edit()
+        .remove("sso_origin").remove("sso_state").remove("sso_verifier").remove("sso_started").commit()
+
+    suspend fun beginPhoneLogin(input: String): String = checkNotNull(loginGate.runIfIdle {
+        check(accounts.current == null)
+        withContext(Dispatchers.IO) {
+            val flow = PhoneLogin.start(input, System.currentTimeMillis())
+            synchronized(pending) {
+                val saved = pending.edit().putString("sso_origin", flow.origin).putString("sso_state", flow.state)
+                    .putString("sso_verifier", flow.verifier).putLong("sso_started", flow.started).commit()
+                if (!saved) {
+                    clearPending()
+                    throw IOException("Could not save SSO state")
+                }
+            }
+            flow.browserUrl
+        }
+    })
+
+    private fun takePending(callback: String): PhoneLogin? = synchronized(pending) {
+        val started = pending.getLong("sso_started", 0)
+        if (!PhoneLogin.isFresh(started, System.currentTimeMillis())) {
+            clearPending()
+            return null
+        }
+        val flow = PhoneLogin(
+            pending.getString("sso_origin", null) ?: return null,
+            pending.getString("sso_state", null) ?: return null,
+            pending.getString("sso_verifier", null) ?: return null,
+            started,
+        )
+        if (!flow.matches(callback)) return null
+        check(clearPending())
+        flow
+    }
+
+    fun finishPhoneLogin(callback: String) {
+        scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            try {
+                loginGate.runIfIdle {
+                    if (accounts.current != null) return@runIfIdle
+                    val flow = withContext(Dispatchers.IO) { takePending(callback) } ?: return@runIfIdle
+                    signIn(flow, requireNotNull(flow.code(callback, System.currentTimeMillis())))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                withContext(Dispatchers.Main) {
+                    android.widget.Toast.makeText(context, com.zyagodin.booksound.R.string.server_sso_failed,
+                        android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private suspend fun signIn(flow: PhoneLogin, code: String) {
         val name = listOfNotNull(Build.MANUFACTURER.replaceFirstChar { it.uppercase() }, Build.MODEL).distinct().joinToString(" ")
-        client.login(url, code, name, DeviceKind.PHONE, library.device().value)
+        client.exchangePhone(flow.origin, PhoneExchangeRequest(code, flow.verifier, name, library.device().value))
         store.clear()
         _info.value = null
         requestSync()
@@ -212,10 +282,11 @@ class ServerManager(
     }
 
     /** The watch asked to use this phone's account: sign it in, or tell it there is none. */
-    fun onWatchAsksToSignIn() {
+    fun onWatchAsksToSignIn(nodeId: String) {
         scope.launch {
             runCatching {
-                if (accounts.current != null) connectWatch(settings.current().serverWatchProfile) else sendToWatch(ByteArray(0))
+                if (accounts.current != null) connectWatch(settings.current().serverWatchProfile, nodeId)
+                else Wearable.getMessageClient(context).sendMessage(nodeId, WatchPaths.SERVER_AUTH_PATH, ByteArray(0)).await()
             }.onFailure { Log.w(TAG, "Can't sign the watch in", it) }
         }
     }
@@ -225,7 +296,11 @@ class ServerManager(
         val revoked = client.logout()
         store.clear()
         _info.value = null
-        runCatching { sendToWatch(ByteArray(0)) }
+        runCatching {
+            for (node in reachableWatches()) {
+                Wearable.getMessageClient(context).sendMessage(node.id, WatchPaths.SERVER_AUTH_PATH, ByteArray(0)).await()
+            }
+        }
         return revoked
     }
 
@@ -531,25 +606,40 @@ class ServerManager(
      * Signs the watch in with the phone's account: it gets a device and tokens of its own on the server, sent over
      * the Data Layer, so it reaches the server by itself over Wi-Fi or LTE.
      */
-    suspend fun connectWatch(watchProfileId: String?): Boolean {
-        val tokens = client.post(
-            ApiPaths.WATCH_DEVICE,
-            WatchDeviceRequest("Watch", null),
-            WatchDeviceRequest.serializer(),
-            TokenResponse.serializer(),
-        )
-        val payload = ApiJson.encodeToString(WatchServerLogin.serializer(), WatchServerLogin(accounts.current!!.url, tokens, watchProfileId))
-        return sendToWatch(payload.toByteArray())
+    suspend fun connectWatch(watchProfileId: String?, requester: String? = null): Boolean {
+        val account = accounts.current ?: return false
+        val messages = Wearable.getMessageClient(context)
+        var delivered = false
+        for (node in reachableWatches()) {
+            if (requester != null && requester != node.id) continue
+            if (accounts.current?.deviceId != account.deviceId) return false
+            // A refresh token is single-use. Each reachable watch needs a separate device.
+            val tokens = client.post(
+                ApiPaths.WATCH_DEVICE,
+                WatchDeviceRequest("Watch", null),
+                WatchDeviceRequest.serializer(),
+                TokenResponse.serializer(),
+            )
+            if (accounts.current?.deviceId != account.deviceId) return false
+            val login = WatchServerLogin(account.url, tokens, watchProfileId)
+            val payload = ApiJson.encodeToString(WatchServerLogin.serializer(), login)
+            try {
+                messages.sendMessage(node.id, WatchPaths.SERVER_AUTH_PATH, payload.toByteArray()).await()
+                delivered = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (accounts.current?.deviceId == account.deviceId) {
+                    runCatching { client.delete("${ApiPaths.DEVICES}/${tokens.deviceId}") }
+                }
+            }
+        }
+        return delivered
     }
 
-    private suspend fun sendToWatch(bytes: ByteArray): Boolean {
-        val nodes = Wearable.getCapabilityClient(context)
-            .getCapability(WatchPaths.WATCH_CAPABILITY, com.google.android.gms.wearable.CapabilityClient.FILTER_REACHABLE).await().nodes
-        if (nodes.isEmpty()) return false
-        val messages = Wearable.getMessageClient(context)
-        nodes.forEach { messages.sendMessage(it.id, WatchPaths.SERVER_AUTH_PATH, bytes).await() }
-        return true
-    }
+    private suspend fun reachableWatches() = Wearable.getCapabilityClient(context)
+        .getCapability(WatchPaths.WATCH_CAPABILITY, com.google.android.gms.wearable.CapabilityClient.FILTER_REACHABLE)
+        .await().nodes
 
     /**
      * The server's smaller watch copy of a book, downloaded to a temporary file, or null when the book is not on

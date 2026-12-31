@@ -2,9 +2,8 @@ package com.zyagodin.booksound.shared.server
 
 import com.zyagodin.booksound.api.ApiJson
 import com.zyagodin.booksound.api.ApiPaths
-import com.zyagodin.booksound.api.DeviceKind
 import com.zyagodin.booksound.api.ErrorDto
-import com.zyagodin.booksound.api.PairRequest
+import com.zyagodin.booksound.api.PhoneExchangeRequest
 import com.zyagodin.booksound.api.RefreshRequest
 import com.zyagodin.booksound.api.StatusDto
 import com.zyagodin.booksound.api.TokenResponse
@@ -76,12 +75,14 @@ class ServerClient(http: OkHttpClient, private val store: ServerAccountStore) {
     suspend fun status(url: String = account?.url ?: throw IOException("Not signed in")): StatusDto =
         decode(StatusDto.serializer(), execute(Request.Builder().url(endpoint(url, ApiPaths.STATUS)).build()))
 
-    suspend fun login(url: String, code: String, deviceName: String, kind: DeviceKind, syncId: String?): ServerAccount {
+    suspend fun exchangePhone(url: String, request: PhoneExchangeRequest) {
         val base = normalizeUrl(url)
-        if (!base.startsWith("https://")) throw IOException("Device pairing requires HTTPS")
-        val body = ApiJson.encodeToString(PairRequest.serializer(), PairRequest(code.trim(), deviceName, kind, syncId))
-        val tokens = decode(TokenResponse.serializer(), execute(Request.Builder().url(endpoint(base, ApiPaths.PAIR)).post(body.toRequestBody(json)).build()))
-        return accountOf(base, tokens).also(store::save)
+        if (!base.startsWith("https://")) throw IOException("SSO requires HTTPS")
+        val body = ApiJson.encodeToString(PhoneExchangeRequest.serializer(), request)
+        val post = Request.Builder().url(endpoint(base, ApiPaths.PHONE_EXCHANGE)).post(body.toRequestBody(json)).build()
+        val direct = http.newBuilder().followRedirects(false).followSslRedirects(false).build()
+        val tokens = decode(TokenResponse.serializer(), execute(post, client = direct))
+        store.save(accountOf(base, tokens))
     }
 
     /** Takes over a login handed over by the phone (a watch's own device and tokens). */
@@ -281,8 +282,8 @@ class ServerClient(http: OkHttpClient, private val store: ServerAccountStore) {
 
     private fun accountOf(url: String, t: TokenResponse) = ServerAccount(url, t.user.name, t.user.isAdmin, t.deviceId, t.refreshToken, t.accessToken, t.accessExpiresAt)
 
-    private suspend fun execute(request: Request, checkStatus: Boolean = true): Response = withContext(Dispatchers.IO) {
-        val call: Call = http.newCall(request)
+    private suspend fun execute(request: Request, checkStatus: Boolean = true, client: OkHttpClient = http): Response = withContext(Dispatchers.IO) {
+        val call: Call = client.newCall(request)
         val response = try {
             kotlinx.coroutines.runInterruptible { call.execute() }
         } catch (e: kotlinx.coroutines.CancellationException) {

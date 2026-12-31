@@ -13,7 +13,7 @@ import java.io.File
 /** Every type the web app reads or sends; the types they refer to are found from these. */
 private val roots: List<KSerializer<*>> = listOf(
     serializer<StatusDto>(), serializer<ErrorDto>(),
-    serializer<PairRequest>(), serializer<TokenResponse>(), serializer<RefreshRequest>(),
+    serializer<TokenResponse>(), serializer<RefreshRequest>(),
     serializer<SessionDto>(), serializer<DeviceDto>(), serializer<WatchDeviceRequest>(),
     serializer<BookDto>(), serializer<PlaybackDto>(), serializer<PreferencesDto>(), serializer<LibraryEntryDto>(),
     serializer<MetadataPatch>(), serializer<PullResponse>(), serializer<PushRequest>(), serializer<PushResponse>(),

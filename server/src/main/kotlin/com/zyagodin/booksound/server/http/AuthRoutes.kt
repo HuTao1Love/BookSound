@@ -9,7 +9,8 @@ import com.zyagodin.booksound.api.WatchDeviceRequest
 import com.zyagodin.booksound.api.API_VERSION
 import com.zyagodin.booksound.server.ServerContext
 import com.zyagodin.booksound.server.auth.AuthException
-import com.zyagodin.booksound.api.PairRequest
+import com.zyagodin.booksound.api.PhoneExchangeRequest
+import com.zyagodin.booksound.server.auth.Authentik
 import io.ktor.server.response.respondRedirect
 import io.ktor.http.Cookie
 import io.ktor.http.parseQueryString
@@ -34,6 +35,23 @@ import kotlinx.coroutines.withContext
 @kotlinx.serialization.Serializable
 private data class SsoStartRequest(val confirmation: String? = null)
 
+private suspend inline fun <reified T : Any> ApplicationCall.receiveAuthJson(empty: T? = null): T? {
+    val bytes = try {
+        receiveLimited(4096)
+    } catch (_: com.zyagodin.booksound.server.library.LibraryException) {
+        respond(HttpStatusCode.PayloadTooLarge, com.zyagodin.booksound.api.ErrorDto(ErrorCodes.BAD_REQUEST))
+        return null
+    }
+    if (bytes.isEmpty() && empty != null) return empty
+    return try {
+        kotlinx.serialization.json.Json.decodeFromString<T>(bytes.decodeToString(throwOnInvalidSequence = true))
+    } catch (_: IllegalArgumentException) {
+        throw AuthException(ErrorCodes.BAD_REQUEST)
+    } catch (_: java.nio.charset.CharacterCodingException) {
+        throw AuthException(ErrorCodes.BAD_REQUEST)
+    }
+}
+
 // Exception messages may contain raw HTTP responses, authorization codes or token payloads.
 private suspend fun <T> ApplicationCall.oidc(stage: String, block: () -> T): T? = try {
     io(block)
@@ -42,6 +60,12 @@ private suspend fun <T> ApplicationCall.oidc(stage: String, block: () -> T): T? 
 } catch (e: Exception) {
     application.environment.log.warn("OIDC {} failed ({})", stage, e.javaClass.simpleName)
     null
+}
+
+private fun ApplicationCall.setState(state: String) {
+    response.headers.append("Cache-Control", "no-store")
+    response.cookies.append(Cookie("__Host-bs_state", state, maxAge = 300, path = "/",
+        httpOnly = true, secure = true, extensions = mapOf("SameSite" to "Lax")))
 }
 
 fun Route.authRoutes(ctx: ServerContext) {
@@ -54,25 +78,27 @@ fun Route.authRoutes(ctx: ServerContext) {
     rateLimit(LOGIN_LIMIT) {
         post("/api/auth/sso") {
             if (call.request.headers[ApiPaths.CSRF_HEADER] == null) throw AuthException(ErrorCodes.FORBIDDEN)
-            val bytes = try {
-                call.receiveLimited(4096)
-            } catch (_: com.zyagodin.booksound.server.library.LibraryException) {
-                return@post call.respond(HttpStatusCode.PayloadTooLarge, com.zyagodin.booksound.api.ErrorDto(ErrorCodes.BAD_REQUEST))
-            }
-            val body = try {
-                if (bytes.isEmpty()) SsoStartRequest()
-                else kotlinx.serialization.json.Json.decodeFromString<SsoStartRequest>(bytes.decodeToString(throwOnInvalidSequence = true))
-            } catch (_: IllegalArgumentException) {
-                throw AuthException(ErrorCodes.BAD_REQUEST)
-            } catch (_: java.nio.charset.CharacterCodingException) {
-                throw AuthException(ErrorCodes.BAD_REQUEST)
-            }
+            val body = call.receiveAuthJson(SsoStartRequest()) ?: return@post
             val start = call.oidc("start") { ctx.sso.begin(auth.setupRequired, body.confirmation) }
                 ?: throw AuthException(ErrorCodes.FORBIDDEN)
-            call.response.headers.append("Cache-Control", "no-store")
-            call.response.cookies.append(Cookie("__Host-bs_state", start.first, maxAge = 300, path = "/",
-                httpOnly = true, secure = true, extensions = mapOf("SameSite" to "Lax")))
+            call.setState(start.first)
             call.respond(mapOf("url" to start.second))
+        }
+
+        get(ApiPaths.PHONE_START) {
+            // Initial owner binding still requires the separate confirmation in the web UI.
+            if (io { auth.setupRequired }) throw AuthException(ErrorCodes.FORBIDDEN)
+            val query = call.request.queryParameters
+            val phone = try {
+                Authentik.Phone(query.getAll("state")?.singleOrNull().orEmpty(),
+                    query.getAll("code_challenge")?.singleOrNull().orEmpty())
+            } catch (_: IllegalArgumentException) {
+                throw AuthException(ErrorCodes.BAD_REQUEST)
+            }
+            val start = call.oidc("phone start") { ctx.sso.begin(phone = phone) }
+                ?: throw AuthException(ErrorCodes.FORBIDDEN)
+            call.setState(start.first)
+            call.respondRedirect(start.second)
         }
 
         get("/api/auth/callback") {
@@ -82,8 +108,20 @@ fun Route.authRoutes(ctx: ServerContext) {
             call.response.cookies.append(Cookie("__Host-bs_state", "", maxAge = 0, path = "/", httpOnly = true, secure = true,
                 extensions = mapOf("SameSite" to "Lax")))
             val agent = call.request.headers[HttpHeaders.UserAgent].orEmpty()
-            val identity = call.oidc("callback") { ctx.sso.finish(state, query["state"], query["code"]) }
-                ?: return@get call.respondRedirect("/login?error=sso")
+            val oidcState = query.getAll("state")?.singleOrNull()
+            val phoneState = ctx.sso.phoneState(state, oidcState)
+            val providerCode = query.getAll("code")?.singleOrNull()?.takeIf { query["error"] == null }
+            val result = call.oidc("callback") { ctx.sso.finish(state, oidcState, providerCode) }
+                ?: return@get call.respondRedirect(if (phoneState == null) "/login?error=sso"
+                    else "${ApiPaths.PHONE_CALLBACK}?state=$phoneState&error=sso")
+            val identity = result.identity
+            val phone = result.phone
+            if (phone != null) {
+                val code = call.oidc("phone account") { auth.phoneCode(ctx.sso.config.issuer, identity, phone) }
+                val outcome = if (code == null) "error=denied" else "code=$code"
+                // The callback destination is fixed. Neither the provider code nor tokens leave over this URI.
+                return@get call.respondRedirect("${ApiPaths.PHONE_CALLBACK}?state=${phone.state}&$outcome")
+            }
             val token = call.oidc("account binding") {
                 auth.signIn(ctx.sso.config, identity, "Web \u2014 ${browserName(agent)}")
             } ?: return@get call.respondRedirect("/login?error=sso")
@@ -101,9 +139,11 @@ fun Route.authRoutes(ctx: ServerContext) {
             call.respondRedirect("/")
         }
 
-        post(ApiPaths.PAIR) {
-            val body = call.receive<PairRequest>()
-            call.respond(io { auth.pair(body.code, body.deviceName, body.deviceKind, body.deviceId) })
+        post(ApiPaths.PHONE_EXCHANGE) {
+            call.response.headers.append("Cache-Control", "no-store")
+            if (!call.request.contentType().match(ContentType.Application.Json)) throw AuthException(ErrorCodes.BAD_REQUEST)
+            val body = call.receiveAuthJson<PhoneExchangeRequest>() ?: return@post
+            call.respond(io { auth.exchangePhone(body) })
         }
 
         post(ApiPaths.REFRESH) {
@@ -140,11 +180,6 @@ fun Route.authRoutes(ctx: ServerContext) {
             call.response.cookies.append(Cookie(SESSION_COOKIE, "", maxAge = 0, path = "/", httpOnly = true, secure = true,
                 extensions = mapOf("SameSite" to "Strict")))
             call.respond(HttpStatusCode.NoContent)
-        }
-
-        post(ApiPaths.PAIR_CODE) {
-            call.response.headers.append("Cache-Control", "no-store")
-            call.respond(mapOf("code" to auth.pairingCode(call.user)))
         }
 
         get(ApiPaths.DEVICES) {

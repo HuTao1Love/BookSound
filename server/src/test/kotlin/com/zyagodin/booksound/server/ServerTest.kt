@@ -5,7 +5,7 @@ import com.zyagodin.booksound.api.ApiPaths
 import com.zyagodin.booksound.api.ChangeSetDto
 import com.zyagodin.booksound.api.DeviceKind
 import com.zyagodin.booksound.api.LibraryEntryDto
-import com.zyagodin.booksound.api.PairRequest
+import com.zyagodin.booksound.api.PhoneExchangeRequest
 import com.zyagodin.booksound.api.MetadataDto
 import com.zyagodin.booksound.api.MetadataPatch
 import com.zyagodin.booksound.api.PlaybackDto
@@ -153,13 +153,22 @@ class ServerTest {
     }
 
     private suspend fun ApplicationTestBuilder.setupAndLogin(): TokenResponse {
-        val session = webLogin()
-        val response = client.post(ApiPaths.PAIR_CODE) {
-            header(HttpHeaders.Cookie, session)
-            header(ApiPaths.CSRF_HEADER, "1")
+        if (ctx.auth.setupRequired) webLogin()
+        val browser = createClient { followRedirects = false }
+        val state = "a".repeat(43)
+        val start = browser.get("${ApiPaths.PHONE_START}?state=$state&code_challenge=$challenge")
+        val cookie = start.headers[HttpHeaders.SetCookie]!!.substringBefore(';')
+        val url = start.headers[HttpHeaders.Location]!!
+        val callback = "/api/auth/callback?state=" + cookie.substringAfter('=') + "&code=" + nonce(url)
+        val result = browser.get(callback) { header(HttpHeaders.Cookie, cookie) }
+        val redirect = result.headers[HttpHeaders.Location]!!
+        assertTrue(redirect.startsWith("${ApiPaths.PHONE_CALLBACK}?state=$state&code="))
+        assertTrue(result.headers.getAll(HttpHeaders.SetCookie)!!.none { it.startsWith("__Host-bs_session=") })
+        val code = redirect.substringAfter("&code=")
+        assertTrue(code.matches(Regex("[A-Za-z0-9_-]{43}")))
+        val login = client.post(ApiPaths.PHONE_EXCHANGE) {
+            json(PhoneExchangeRequest.serializer(), PhoneExchangeRequest(code, verifier, "Pixel"))
         }
-        val code = ApiJson.decodeFromString<Map<String, String>>(response.bodyAsText()).getValue("code")
-        val login = client.post(ApiPaths.PAIR) { json(PairRequest.serializer(), PairRequest(code, "Pixel", DeviceKind.PHONE)) }
         assertEquals(HttpStatusCode.OK, login.status)
         return login.body(TokenResponse.serializer())
     }
@@ -261,9 +270,60 @@ class ServerTest {
     }
 
     @Test
+    fun `phone exchange enforces byte limit and strict UTF-8 before checking credentials`() = server {
+        suspend fun exchange(bytes: ByteArray) = client.post(ApiPaths.PHONE_EXCHANGE) {
+            contentType(ContentType.Application.Json)
+            setBody(bytes)
+        }.status
+        val prefix = """{"code":"${"a".repeat(43)}","verifier":"$verifier","deviceName":"""".toByteArray()
+        val suffix = "\"}".toByteArray()
+        val valid = prefix + "Pixel".toByteArray() + suffix
+        assertEquals(HttpStatusCode.Unauthorized, exchange(valid + ByteArray(4096 - valid.size) { 32 }))
+        assertEquals(HttpStatusCode.PayloadTooLarge, exchange(valid + ByteArray(4097 - valid.size) { 32 }))
+        assertEquals(HttpStatusCode.BadRequest, exchange(prefix + byteArrayOf(0xc3.toByte()) + suffix))
+        assertEquals(HttpStatusCode.BadRequest, exchange(byteArrayOf()))
+    }
+
+    @Test
+    fun `cancelled phone login returns to the fixed app callback and consumes state`() = server {
+        webLogin()
+        val browser = createClient { followRedirects = false }
+        val state = "a".repeat(43)
+        val start = browser.get("${ApiPaths.PHONE_START}?state=$state&code_challenge=$challenge&redirect_uri=https://other.test")
+        val cookie = start.headers[HttpHeaders.SetCookie]!!.substringBefore(';')
+        val callback = "/api/auth/callback?state=" + cookie.substringAfter('=')
+        val denied = browser.get("$callback&error=access_denied") { header(HttpHeaders.Cookie, cookie) }
+        assertEquals("${ApiPaths.PHONE_CALLBACK}?state=$state&error=sso", denied.headers[HttpHeaders.Location])
+        val replay = browser.get("$callback&code=" + nonce(start.headers[HttpHeaders.Location]!!)) {
+            header(HttpHeaders.Cookie, cookie)
+        }
+        assertEquals("/login?error=sso", replay.headers[HttpHeaders.Location])
+    }
+
+    @Test
+    fun `only phones provision watches and old pairing routes are disabled`() = server {
+        val start = "${ApiPaths.PHONE_START}?state=${"a".repeat(43)}&code_challenge=$challenge"
+        assertEquals(HttpStatusCode.Forbidden, client.get(start).status)
+        val phone = setupAndLogin()
+        assertEquals(HttpStatusCode.BadRequest, client.get("$start&state=duplicate").status)
+        assertEquals(HttpStatusCode.BadRequest, client.get(ApiPaths.PHONE_START).status)
+        for (path in listOf("/api/auth/pair", "/api/auth/pair-code")) {
+            assertEquals(HttpStatusCode.NotFound, client.post(path).status)
+        }
+        suspend fun provision(token: TokenResponse) = client.post(ApiPaths.WATCH_DEVICE) {
+            bearer(token)
+            contentType(ContentType.Application.Json)
+            setBody("""{"deviceName":"Watch"}""")
+        }
+        val watch = provision(phone).body(TokenResponse.serializer())
+        assertTrue(watch.deviceId != phone.deviceId && watch.user == phone.user)
+        assertEquals(HttpStatusCode.Forbidden, provision(watch).status)
+    }
+
+    @Test
     fun `web session needs the csrf header to change things`() = server {
         val session = webLogin()
-        assertEquals(HttpStatusCode.Unauthorized, client.post(ApiPaths.PAIR_CODE) { header(HttpHeaders.Cookie, session) }.status)
+        assertEquals(HttpStatusCode.Unauthorized, client.post(ApiPaths.LOGOUT) { header(HttpHeaders.Cookie, session) }.status)
         assertEquals(HttpStatusCode.OK, client.get(ApiPaths.ME) { header(HttpHeaders.Cookie, session) }.status)
         val push = PushRequest(ChangeSetDto())
         assertEquals(HttpStatusCode.Unauthorized, client.post(ApiPaths.SYNC_PUSH) { header(HttpHeaders.Cookie, session); json(PushRequest.serializer(), push) }.status)

@@ -155,15 +155,23 @@ After binding, remove all `BOOKSOUND_ADMIN_*` bootstrap variables and restart. C
 To link another legacy account, use *Server → New user* with the existing name and verified subject.
 Its role is preserved. New names create new users. Unknown subjects are denied.
 
-Sign in on the website. From the account page generate a single-use code for each updated phone or watch
-(valid five minutes). The watch can also use its paired phone. Signing out ends the local session only.
+After the owner has been linked on the website, enter the HTTPS server address on the phone and choose
+*Sign in with SSO*. The browser opens authentik and returns to BookSound. Keep the existing HTTPS
+callback in authentik. Only BookSound redirects to `com.zyagodin.booksound:/oauth2redirect`.
+The phone exchanges a single-use code (60 seconds) using its local PKCE verifier. No web session is
+created by the phone flow. If you cancel, start sign-in again on the phone.
+
+A paired Wear OS watch gets its own device tokens from the signed-in phone through the Wear Data Layer.
+If it was offline, choose *Sign in via the phone* on the watch when both devices are reachable. It can
+then download books over Wi-Fi or LTE without the phone. Existing sessions remain valid. Update older
+clients before signing in again, as manual pairing codes have been removed.
 A valid signed logout notification from authentik ends all BookSound sessions for the affected user,
 including paired devices. If the notification cannot be delivered or only an access policy changes,
 use *Server → Users → Sign out all devices*. This revokes sessions without deleting the user's data.
 It does not prevent a new login while access is still allowed in authentik. Existing token lifetimes
 are unchanged (one-hour access, rotating 180-day refresh, 30-day browser session).
 
-Before relying on this setup, sign in with a non-admin test user and pair a device. Terminate that
+Before relying on this setup, sign in with a non-admin test user on the website and phone. Terminate that
 user's session in authentik. Verify both the browser and the device require sign-in on their next
 authenticated request and the administrator remains signed in.
 
