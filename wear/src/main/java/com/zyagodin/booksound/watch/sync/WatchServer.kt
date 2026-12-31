@@ -59,7 +59,7 @@ data class ServerDownload(val bookId: String, val title: String, val progress: F
 
 /**
  * The watch's own link to the BookSound server, over Wi-Fi or LTE. The watch signs in by itself (address, name and
- * password typed on the watch) or takes the phone's account: the phone hands over a login (the watch gets a device
+ * SSO pairing code entered on the watch) or takes the phone's account: the phone hands over a login (the watch gets a device
  * of its own on the server). Positions saved here go to the server as well as to the phone, and books are downloaded
  * from the server's library; a book the phone sends comes from the server too when the watch reaches it.
  */
@@ -136,10 +136,10 @@ class WatchServer(
     }
 
     /** Signs in with the watch's own device on the server, without the phone. Throws with the server's reason. */
-    suspend fun signIn(url: String, user: String, password: String) {
+    suspend fun signIn(url: String, code: String) {
         val name = listOfNotNull(android.os.Build.MANUFACTURER.replaceFirstChar { it.uppercase() }, android.os.Build.MODEL).distinct().joinToString(" ")
         onFastNetwork { networkClient ->
-            networkClient.login(url, user, password, name, DeviceKind.WATCH, settings.deviceId.value)
+            networkClient.login(url, code, name, DeviceKind.WATCH, settings.deviceId.value)
             viaPhone = false
             phoneAnswerUntil = 0L
             setSignedOutHere(false)
@@ -192,7 +192,11 @@ class WatchServer(
             setProfile(null)
         }
         // Clear locally before contacting the server; revocation is best effort when offline.
-        withTimeoutOrNull(5_000) { client.logout(clearImmediately = true) }
+        val revoked = withTimeoutOrNull(5_000) { client.logout(clearImmediately = true) }
+        if (revoked != true) ContextCompat.getMainExecutor(context).execute {
+            android.widget.Toast.makeText(context, com.zyagodin.booksound.watch.R.string.server_logout_unconfirmed,
+                android.widget.Toast.LENGTH_LONG).show()
+        }
     }
 
     @Synchronized

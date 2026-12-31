@@ -201,9 +201,9 @@ class ServerManager(
 
     // --------------------------------------------------------------------------------- account
 
-    suspend fun signIn(url: String, user: String, password: String) {
+    suspend fun signIn(url: String, code: String) {
         val name = listOfNotNull(Build.MANUFACTURER.replaceFirstChar { it.uppercase() }, Build.MODEL).distinct().joinToString(" ")
-        client.login(url, user, password, name, DeviceKind.PHONE, library.device().value)
+        client.login(url, code, name, DeviceKind.PHONE, library.device().value)
         store.clear()
         _info.value = null
         requestSync()
@@ -220,12 +220,13 @@ class ServerManager(
         }
     }
 
-    suspend fun signOut() {
+    suspend fun signOut(): Boolean {
         _transfers.value.filter { it.isActive }.forEach { cancel(it.bookId, it.direction) }
-        client.logout()
+        val revoked = client.logout()
         store.clear()
         _info.value = null
         runCatching { sendToWatch(ByteArray(0)) }
+        return revoked
     }
 
     /** Books on the server but not on the phone, with the user's progress on the server. */

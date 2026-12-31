@@ -4,7 +4,7 @@ import com.zyagodin.booksound.api.ApiJson
 import com.zyagodin.booksound.api.ApiPaths
 import com.zyagodin.booksound.api.DeviceKind
 import com.zyagodin.booksound.api.ErrorDto
-import com.zyagodin.booksound.api.LoginRequest
+import com.zyagodin.booksound.api.PairRequest
 import com.zyagodin.booksound.api.RefreshRequest
 import com.zyagodin.booksound.api.StatusDto
 import com.zyagodin.booksound.api.TokenResponse
@@ -36,7 +36,7 @@ import java.io.InputStream
 /** An error answer of the server; [code] is one of `ErrorCodes`. */
 class ServerException(val status: Int, val code: String, message: String?) : IOException(message ?: code)
 
-/** The server no longer accepts this device's login (signed out elsewhere, password changed, device revoked). */
+/** The server no longer accepts this device's login (signed out elsewhere, device revoked). */
 class SignedOutException : IOException("Signed out by the server")
 
 /**
@@ -76,29 +76,40 @@ class ServerClient(http: OkHttpClient, private val store: ServerAccountStore) {
     suspend fun status(url: String = account?.url ?: throw IOException("Not signed in")): StatusDto =
         decode(StatusDto.serializer(), execute(Request.Builder().url(endpoint(url, ApiPaths.STATUS)).build()))
 
-    suspend fun login(url: String, user: String, password: String, deviceName: String, kind: DeviceKind, syncId: String?): ServerAccount {
+    suspend fun login(url: String, code: String, deviceName: String, kind: DeviceKind, syncId: String?): ServerAccount {
         val base = normalizeUrl(url)
-        val body = ApiJson.encodeToString(LoginRequest.serializer(), LoginRequest(user.trim(), password, deviceName, kind, syncId))
-        val tokens = decode(TokenResponse.serializer(), execute(Request.Builder().url(endpoint(base, ApiPaths.LOGIN)).post(body.toRequestBody(json)).build()))
+        if (!base.startsWith("https://")) throw IOException("Device pairing requires HTTPS")
+        val body = ApiJson.encodeToString(PairRequest.serializer(), PairRequest(code.trim(), deviceName, kind, syncId))
+        val tokens = decode(TokenResponse.serializer(), execute(Request.Builder().url(endpoint(base, ApiPaths.PAIR)).post(body.toRequestBody(json)).build()))
         return accountOf(base, tokens).also(store::save)
     }
 
     /** Takes over a login handed over by the phone (a watch's own device and tokens). */
     fun adopt(url: String, tokens: TokenResponse) = store.save(accountOf(normalizeUrl(url), tokens))
 
-    suspend fun logout(clearImmediately: Boolean = false) {
+    /** Always clear local credentials. False means server revocation could not be confirmed. */
+    suspend fun logout(clearImmediately: Boolean = false): Boolean {
         if (!clearImmediately) {
-            runCatching { send("POST", ApiPaths.LOGOUT, "{}").close() }
-            store.clear()
-            return
+            return try {
+                send("POST", ApiPaths.LOGOUT, "{}").close()
+                true
+            } catch (_: SignedOutException) {
+                true
+            } catch (_: IOException) {
+                false
+            } finally {
+                store.clear()
+            }
         }
-        val previous = store.takeAndClear() ?: return
-        val token = previous.accessToken ?: return
-        // Revoke using the captured token. Local sign-out already completed, including when offline.
-        runCatching {
+        val previous = store.takeAndClear() ?: return true
+        val token = previous.accessToken ?: return false
+        return try {
             execute(Request.Builder().url(endpoint(previous.url, ApiPaths.LOGOUT))
                 .header("Authorization", "Bearer $token")
                 .post("{}".toRequestBody(json)).build()).close()
+            true
+        } catch (_: IOException) {
+            false
         }
     }
 

@@ -141,5 +141,16 @@ object Schema {
         """
         ALTER TABLE uploads ADD COLUMN device_id TEXT;
         """,
+        // 4: keep local IDs and all their foreign keys.
+        """
+        ALTER TABLE users ADD COLUMN issuer TEXT;
+        ALTER TABLE users ADD COLUMN subject TEXT;
+        CREATE UNIQUE INDEX users_identity ON users(issuer, subject);
+        """,
+        // 5: provider sessions and replay protection survive restarts.
+        """
+        ALTER TABLE devices ADD COLUMN oidc_sid TEXT;
+        CREATE TABLE logout_receipts (id TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
+        """,
     )
 }

@@ -44,12 +44,17 @@ fun Route.adminRoutes(ctx: ServerContext) {
         post(ApiPaths.ADMIN_USERS) {
             call.requireAdmin()
             val body = call.receive<UserCreateRequest>()
-            call.respond(HttpStatusCode.Created, io { ctx.auth.createUser(body.name, body.password, body.isAdmin) })
+            call.respond(HttpStatusCode.Created, io { ctx.auth.createUser(body.name, ctx.sso.config.issuer, body.subject, body.isAdmin) })
+        }
+        post("${ApiPaths.ADMIN_USERS}/{id}/revoke") {
+            call.requireAdmin()
+            io { ctx.auth.revokeAll(call.parameters["id"]!!) }
+            call.respond(HttpStatusCode.NoContent)
         }
         patch("${ApiPaths.ADMIN_USERS}/{id}") {
             call.requireAdmin()
             val body = call.receive<UserUpdateRequest>()
-            io { ctx.auth.updateUser(call.parameters["id"]!!, body.password, body.isAdmin) }
+            io { ctx.auth.updateUser(call.parameters["id"]!!, body.isAdmin) }
             call.respond(HttpStatusCode.NoContent)
         }
         delete("${ApiPaths.ADMIN_USERS}/{id}") {
@@ -105,16 +110,19 @@ fun Route.adminRoutes(ctx: ServerContext) {
         // the other endpoints show any user. Proxies (the router's among them) close long responses; the web app
         // then polls instead.
         sse(ApiPaths.EVENTS) {
+            val device = call.user.deviceId
             try {
                 // Its own heartbeat rather than Ktor's, whose failed write when the client left escapes this catch.
                 coroutineScope {
                     launch {
                         while (true) {
                             delay(20.seconds)
+                            if (!io { ctx.auth.active(device) }) throw java.io.IOException("Session ended")
                             send(ServerSentEvent(comments = "heartbeat"))
                         }
                     }
                     ctx.events.events.collect { event ->
+                        if (!io { ctx.auth.active(device) }) throw java.io.IOException("Session ended")
                         send(ServerSentEvent(data = ApiJson.encodeToString(EventDto.serializer(), event), event = event.type))
                     }
                 }

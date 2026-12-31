@@ -1,22 +1,20 @@
 package com.zyagodin.booksound.server.http
 
 import com.zyagodin.booksound.api.ApiPaths
-import com.zyagodin.booksound.api.DeviceKind
 import com.zyagodin.booksound.api.ErrorCodes
-import com.zyagodin.booksound.api.LoginRequest
-import com.zyagodin.booksound.api.PasswordChangeRequest
 import com.zyagodin.booksound.api.RefreshRequest
 import com.zyagodin.booksound.api.SessionDto
-import com.zyagodin.booksound.api.SetupRequest
 import com.zyagodin.booksound.api.StatusDto
-import com.zyagodin.booksound.api.UserDto
 import com.zyagodin.booksound.api.WatchDeviceRequest
-import com.zyagodin.booksound.api.WebLoginRequest
 import com.zyagodin.booksound.api.API_VERSION
 import com.zyagodin.booksound.server.ServerContext
 import com.zyagodin.booksound.server.auth.AuthException
-import com.zyagodin.booksound.server.auth.LoginResult
+import com.zyagodin.booksound.api.PairRequest
+import io.ktor.server.response.respondRedirect
 import io.ktor.http.Cookie
+import io.ktor.http.parseQueryString
+import io.ktor.server.request.contentType
+import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
@@ -37,34 +35,33 @@ fun Route.authRoutes(ctx: ServerContext) {
     val auth = ctx.auth
 
     get(ApiPaths.STATUS) {
-        call.respond(StatusDto(ctx.config.version, API_VERSION, auth.setupRequired, ctx.features))
+        call.respond(StatusDto(ctx.config.version, API_VERSION, io { auth.setupRequired }, ctx.features))
     }
 
     rateLimit(LOGIN_LIMIT) {
-        post(ApiPaths.SETUP) {
-            val body = call.receive<SetupRequest>()
-            val user = io { auth.createFirstAdmin(body.setupToken, body.username, body.password) }
-            call.respond(HttpStatusCode.Created, user)
+        post("/api/auth/sso") {
+            if (call.request.headers[ApiPaths.CSRF_HEADER] == null) throw AuthException(ErrorCodes.FORBIDDEN)
+            val confirmation = call.receive<Map<String, String>>()["confirmation"]
+            val start = io { runCatching { ctx.sso.begin(auth.setupRequired, confirmation) }.getOrNull() }
+                ?: throw AuthException(ErrorCodes.FORBIDDEN)
+            call.response.headers.append("Cache-Control", "no-store")
+            call.response.cookies.append(Cookie("__Host-bs_state", start.first, maxAge = 300, path = "/",
+                httpOnly = true, secure = true, extensions = mapOf("SameSite" to "Lax")))
+            call.respond(mapOf("url" to start.second))
         }
 
-        post(ApiPaths.LOGIN) {
-            val body = call.receive<LoginRequest>()
-            val user = call.checkLogin(ctx, body.username, body.password)
-            val tokens = io {
-                val device = auth.createDevice(user.id, body.deviceName, body.deviceKind, body.deviceId)
-                auth.issueTokens(device, user)
-            }
-            call.respond(tokens)
-        }
-
-        post(ApiPaths.WEB_LOGIN) {
-            val body = call.receive<WebLoginRequest>()
-            val user = call.checkLogin(ctx, body.username, body.password)
-            val (device, token) = io {
-                val agent = call.request.headers[HttpHeaders.UserAgent].orEmpty()
-                val device = auth.createDevice(user.id, "Web · ${browserName(agent)}", DeviceKind.WEB, null)
-                device to auth.issueSession(device)
-            }
+        get("/api/auth/callback") {
+            val query = call.request.queryParameters
+            val state = call.request.cookies["__Host-bs_state"]
+            call.response.headers.append("Cache-Control", "no-store")
+            call.response.cookies.append(Cookie("__Host-bs_state", "", maxAge = 0, path = "/", httpOnly = true, secure = true))
+            val agent = call.request.headers[HttpHeaders.UserAgent].orEmpty()
+            val token = io {
+                runCatching {
+                    val identity = ctx.sso.finish(state, query["state"], query["code"])
+                    auth.signIn(ctx.sso.config, identity, "Web · ${browserName(agent)}")
+                }.getOrNull()
+            } ?: return@get call.respondRedirect("/login?error=sso")
             call.response.cookies.append(
                 Cookie(
                     name = SESSION_COOKIE,
@@ -72,11 +69,16 @@ fun Route.authRoutes(ctx: ServerContext) {
                     maxAge = (com.zyagodin.booksound.server.auth.AuthService.SESSION_TTL_MS / 1000).toInt(),
                     path = "/",
                     httpOnly = true,
-                    secure = call.client.https,
+                    secure = true,
                     extensions = mapOf("SameSite" to "Strict"),
                 ),
             )
-            call.respond(SessionDto(user, device))
+            call.respondRedirect("/")
+        }
+
+        post(ApiPaths.PAIR) {
+            val body = call.receive<PairRequest>()
+            call.respond(io { auth.pair(body.code, body.deviceName, body.deviceKind, body.deviceId) })
         }
 
         post(ApiPaths.REFRESH) {
@@ -87,6 +89,18 @@ fun Route.authRoutes(ctx: ServerContext) {
     }
 
 
+    post("/api/auth/backchannel-logout") {
+        if (!call.request.contentType().match(ContentType.Application.FormUrlEncoded))
+            throw AuthException(ErrorCodes.BAD_REQUEST)
+        val raw = parseQueryString(call.receiveLimited(24 * 1024).decodeToString()).getAll("logout_token")?.singleOrNull()
+            ?: throw AuthException(ErrorCodes.BAD_REQUEST)
+        val message = io { runCatching { ctx.sso.logout(raw) }.getOrNull() }
+            ?: throw AuthException(ErrorCodes.BAD_REQUEST)
+        io { auth.backchannel(ctx.sso.config.issuer, message) }
+        call.response.headers.append("Cache-Control", "no-store")
+        call.respond(HttpStatusCode.OK, "")
+    }
+
     authenticate(AUTH) {
         get(ApiPaths.ME) {
             val p = call.user
@@ -96,17 +110,14 @@ fun Route.authRoutes(ctx: ServerContext) {
         post(ApiPaths.LOGOUT) {
             val p = call.user
             io { auth.logout(p) }
-            call.response.cookies.append(Cookie(SESSION_COOKIE, "", maxAge = 0, path = "/", httpOnly = true, secure = call.client.https))
+            call.response.cookies.append(Cookie(SESSION_COOKIE, "", maxAge = 0, path = "/", httpOnly = true, secure = true))
             call.respond(HttpStatusCode.NoContent)
         }
 
-        post(ApiPaths.PASSWORD) {
-            val body = call.receive<PasswordChangeRequest>()
-            val p = call.user
-            io { auth.changePassword(p, body.currentPassword, body.newPassword) }
-            call.respond(HttpStatusCode.NoContent)
+        post(ApiPaths.PAIR_CODE) {
+            call.response.headers.append("Cache-Control", "no-store")
+            call.respond(mapOf("code" to auth.pairingCode(call.user)))
         }
-
 
         get(ApiPaths.DEVICES) {
             val p = call.user
@@ -124,20 +135,10 @@ fun Route.authRoutes(ctx: ServerContext) {
             val body = call.receive<WatchDeviceRequest>()
             val p = call.user
             if (p.viaCookie) throw AuthException(ErrorCodes.FORBIDDEN, "Only the phone app signs in watches")
-            call.respond(io { auth.issueTokens(auth.createDevice(p.userId, body.deviceName, DeviceKind.WATCH, body.deviceId), p.user) })
+            call.respond(io { auth.issueWatch(p, body.deviceName, body.deviceId) })
         }
     }
 }
-
-private suspend fun ApplicationCall.checkLogin(ctx: ServerContext, name: String, password: String): UserDto =
-    when (val result = io { ctx.auth.checkCredentials(name, password, client.address) }) {
-        is LoginResult.Success -> result.user
-        LoginResult.InvalidCredentials -> throw AuthException(ErrorCodes.INVALID_CREDENTIALS, "Wrong user name or password")
-        is LoginResult.Locked -> {
-            response.headers.append(HttpHeaders.RetryAfter, ((result.untilMs - System.currentTimeMillis()) / 1000).coerceAtLeast(1).toString())
-            throw AuthException(ErrorCodes.TOO_MANY_ATTEMPTS, "Too many wrong passwords; try again later")
-        }
-    }
 
 private fun browserName(agent: String): String = when {
     "Edg/" in agent -> "Edge"
@@ -154,7 +155,7 @@ private fun browserName(agent: String): String = when {
     else -> ""
 }
 
-/** Runs blocking work (the database, files, password hashing) off the request threads. */
+/** Runs blocking work (the database, files, SSO) off the request threads. */
 suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { block() }
 
 /** The request body, refused when it is larger than [limit] bytes. */

@@ -103,13 +103,13 @@ fun ServerScreen(navigator: AppNavigator) {
                 Column(Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
                     val current = account
                     if (current == null) {
-                        SignInForm { url, user, password, onResult ->
+                        SignInForm { url, code, onResult ->
                             scope.launch {
                                 val error = try {
-                                    server.signIn(url, user, password)
+                                    server.signIn(url, code)
                                     null
                                 } catch (e: ServerException) {
-                                    if (e.status == 401) context.getString(R.string.server_wrong_password) else e.message
+                                    if (e.status == 401) context.getString(R.string.server_wrong_code) else e.message
                                 } catch (e: IOException) {
                                     context.getString(R.string.server_unreachable, e.message ?: "")
                                 }
@@ -139,7 +139,9 @@ fun ServerScreen(navigator: AppNavigator) {
                                 }
                                 Row(Modifier.padding(top = Spacing.md), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                                     OutlinedButton(onClick = { container.sync.requestSync() }) { Text(stringResource(R.string.server_sync_now)) }
-                                    TextButton(onClick = { scope.launch { server.signOut() } }) { Text(stringResource(R.string.server_sign_out)) }
+                                    TextButton(onClick = { scope.launch {
+                                        if (!server.signOut()) Toast.makeText(context, R.string.server_logout_unconfirmed, Toast.LENGTH_LONG).show()
+                                    } }) { Text(stringResource(R.string.server_sign_out)) }
                                 }
                             }
                         }
@@ -197,10 +199,9 @@ private fun Card(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun SignInForm(onSignIn: (String, String, String, (String?) -> Unit) -> Unit) {
+private fun SignInForm(onSignIn: (String, String, (String?) -> Unit) -> Unit) {
     var url by remember { mutableStateOf("") }
-    var user by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     Card {
@@ -208,21 +209,20 @@ private fun SignInForm(onSignIn: (String, String, String, (String?) -> Unit) -> 
             Text(stringResource(R.string.server_sign_in), style = MaterialTheme.typography.titleMedium)
             OutlinedTextField(url, { url = it }, label = { Text(stringResource(R.string.server_address)) }, placeholder = { Text("books.example.com") },
                 singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(user, { user = it }, label = { Text(stringResource(R.string.server_user)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(password, { password = it }, label = { Text(stringResource(R.string.server_password)) }, singleLine = true,
+            OutlinedTextField(code, { code = it }, label = { Text(stringResource(R.string.server_code)) }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), modifier = Modifier.fillMaxWidth())
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             Button(
                 onClick = {
                     busy = true
                     error = null
-                    onSignIn(url, user, password) { result ->
+                    onSignIn(url, code) { result ->
                         busy = false
                         error = result
-                        if (result == null) password = ""
+                        if (result == null) code = ""
                     }
                 },
-                enabled = !busy && url.isNotBlank() && user.isNotBlank() && password.isNotEmpty(),
+                enabled = !busy && url.isNotBlank() && code.isNotEmpty(),
             ) { Text(stringResource(R.string.server_sign_in)) }
         }
     }

@@ -58,7 +58,7 @@ dependencies {
     implementation(libs.ktor.server.compression)
     implementation(libs.ktor.server.sse)
     implementation(libs.sqlite.jdbc)
-    implementation(libs.bouncycastle.prov)
+    implementation("org.bitbucket.b_c:jose4j:0.9.5")
     implementation(libs.twelvemonkeys.webp)
     implementation(libs.logback.classic)
     implementation(libs.jsoup)

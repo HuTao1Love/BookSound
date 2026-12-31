@@ -116,15 +116,65 @@ The server is optional: the app works without it exactly as before. With it:
   (plain mp3 files the site's player lists with their lengths), checks them like a torrent's and makes one M4B with
   the site's details, cover and a chapter per file.
 
+### Configure authentik before upgrading
+
+BookSound requires SSO. Stop the old service and back up the entire data directory first.
+The server refuses old credentials immediately. Password hashes and legacy sessions are cleared
+only when the first verified administrator signs in successfully.
+For rollback, restore the backup with the previous server version.
+
+1. Create a confidential OAuth2/OpenID provider and application in authentik. Use the per-provider issuer,
+   a stable subject mode (e.g. hashed user ID), scopes `openid profile` and an exact redirect URI
+   `https://books.example.com/api/auth/callback`. Restrict access to the intended users.
+   Select an RSA signing certificate (RS256, at least 2048 bits). Configure **Back-channel logout**
+   with the URL `https://books.example.com/api/auth/backchannel-logout`. The authentik server must be able
+   to POST to this URL over HTTPS without another login prompt. Keep the two servers' clocks synchronized.
+2. Get the administrator's exact `sub` from the provider's claim preview for that user.
+   Verify it before startup. Do not substitute a username or email.
+3. Put the following in a private file (mode 600), `deploy/booksound.env` for Compose or
+   `/etc/booksound.env` for systemd. The issuer must match discovery including the trailing slash.
+
+```ini
+BOOKSOUND_PUBLIC_URL=https://books.example.com
+BOOKSOUND_ISSUER=https://auth.example.com/application/o/booksound/
+BOOKSOUND_CLIENT_ID=replace-with-client-id
+BOOKSOUND_CLIENT_SECRET=replace-with-secret
+BOOKSOUND_ADMIN_SUB=replace-with-verified-sub
+BOOKSOUND_ADMIN_CONFIRMATION=<generate-a-unique-secret>
+# BOOKSOUND_ADMIN_NAME=exact-existing-admin-name
+```
+
+Generate a separate one-time owner confirmation with `openssl rand -hex 32` (minimum 32 characters).
+Enter it on the BookSound login page before continuing to authentik. Never enter the OAuth client secret
+in the browser. The confirmation alone cannot sign anyone in. A failed identity check leaves the original
+account intact. Correct the configuration and restart if necessary.
+
+On first confirmed sign-in the sole existing admin keeps their ID, name, permissions and progress. If there are multiple
+admins, set `BOOKSOUND_ADMIN_NAME` to select one. An empty database gets a new admin.
+After binding, remove all `BOOKSOUND_ADMIN_*` bootstrap variables and restart. Changing them does not reassign the account.
+To link another legacy account, use *Server → New user* with the existing name and verified subject.
+Its role is preserved. New names create new users. Unknown subjects are denied.
+
+Sign in on the website. From the account page generate a single-use code for each updated phone or watch
+(valid five minutes). The watch can also use its paired phone. Signing out ends the local session only.
+A valid signed logout notification from authentik ends all BookSound sessions for the affected user,
+including paired devices. If the notification cannot be delivered or only an access policy changes,
+use *Server → Users → Sign out all devices*. This revokes sessions without deleting the user's data.
+It does not prevent a new login while access is still allowed in authentik. Existing token lifetimes
+are unchanged (one-hour access, rotating 180-day refresh, 30-day browser session).
+
+Before relying on this setup, sign in with a non-admin test user and pair a device. Terminate that
+user's session in authentik. Verify both the browser and the device require sign-in on their next
+authenticated request and the administrator remains signed in.
+
 ### Run it
 
 **Docker** (amd64 and arm64; torrents need amd64, libtorrent has no arm64 Linux build):
 
 ```sh
 sudo mkdir -p /srv/booksound && sudo chown 1001:1001 /srv/booksound   # the container runs as uid 1001
-docker run -d --name booksound -p 8080:8080 -p 6881:6881 -p 6881:6881/udp \
+docker run --env-file deploy/booksound.env -d --name booksound -p 8080:8080 -p 6881:6881 -p 6881:6881/udp \
   -v /srv/booksound:/data ghcr.io/hutao1love/booksound-server:latest
-docker logs booksound 2>&1 | grep "setup token"
 ```
 
 or [`deploy/docker-compose.yml`](deploy/docker-compose.yml).
@@ -134,11 +184,9 @@ and a `booksound` service; run again to update):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/HuTao1Love/BookSound/main/deploy/lxc/install.sh | sh
-journalctl -u booksound | grep "setup token"
 ```
 
-Open `http://<server>:8080`, create the admin account with the setup token from the log, then add users on
-the *Server* page.
+Open the configured HTTPS address and sign in with authentik.
 
 Settings are environment variables (`/etc/booksound.env` for LXC):
 
@@ -168,9 +216,7 @@ The *Server* page shows the latest release and installs it with *Install update*
 
 ### Reaching it from the internet
 
-The server has its own accounts (Argon2id passwords, rotating tokens for the apps, an HttpOnly cookie for
-the browser, lockout after wrong passwords), so it needs no reverse proxy of its own. For HTTPS put any
-TLS-terminating reverse proxy in front of it:
+Put a TLS-terminating reverse proxy in front of BookSound.
 
 1. Proxy your domain, e.g. `books.example.com`, to the server's address and port `8080` over HTTP, and leave
    the proxy's own authorization **off** (the apps can't pass it).

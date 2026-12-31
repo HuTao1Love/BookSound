@@ -117,8 +117,10 @@ mkdir -p "$DATA/update"
 chown booksound:booksound "$DATA/update"
 
 if [ ! -f /etc/booksound.env ]; then
+    install -m 600 /dev/null /etc/booksound.env
     cat > /etc/booksound.env <<'ENV'
 # BookSound server settings; restart with `systemctl restart booksound` after changes.
+# Configure authentik before starting. See README for the required BOOKSOUND_* variables.
 # BOOKSOUND_PORT=8080
 # The reverse proxy's address, so the server sees real client addresses and https:
 # BOOKSOUND_TRUSTED_PROXIES=192.168.1.1
@@ -127,8 +129,12 @@ ENV
 fi
 
 systemctl daemon-reload
-systemctl enable --now booksound
+systemctl enable booksound
 systemctl enable --now booksound-update.path
 echo
-echo "BookSound is running on port 8080 (see /etc/booksound.env)."
-echo "The setup token for the first account is in the log: journalctl -u booksound | grep 'setup token'"
+chmod 600 /etc/booksound.env
+if grep -q '^BOOKSOUND_ISSUER=' /etc/booksound.env; then
+    systemctl restart booksound
+else
+    echo "Configure authentik in /etc/booksound.env (see README), then systemctl restart booksound."
+fi

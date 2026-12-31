@@ -139,7 +139,7 @@ fun Application.installHttp(auth: AuthService, trustedProxies: Set<InetAddress>)
                 ErrorCodes.UNAUTHORIZED, ErrorCodes.INVALID_CREDENTIALS -> HttpStatusCode.Unauthorized
                 ErrorCodes.FORBIDDEN -> HttpStatusCode.Forbidden
                 ErrorCodes.NOT_FOUND -> HttpStatusCode.NotFound
-                ErrorCodes.CONFLICT, ErrorCodes.SETUP_DONE -> HttpStatusCode.Conflict
+                ErrorCodes.CONFLICT -> HttpStatusCode.Conflict
                 ErrorCodes.TOO_MANY_ATTEMPTS -> HttpStatusCode.TooManyRequests
                 ErrorCodes.PENDING -> HttpStatusCode.Accepted
                 ErrorCodes.EXPIRED -> HttpStatusCode.Gone

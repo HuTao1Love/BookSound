@@ -14,11 +14,9 @@ const en = {
     error: "Something went wrong", more: "More", add: "Add", yes: "Yes", no: "No", edit: "Edit", download: "Download",
   },
   login: {
+    confirmation: "Owner confirmation", owner: "First sign-in only. Enter BOOKSOUND_ADMIN_CONFIRMATION from your server.",
     tagline: "Your audiobooks on every device",
-    title: "Sign in", username: "User name", password: "Password", submit: "Sign in",
-    invalid: "Wrong user name or password", locked: "Too many attempts. Try again later.",
-    setupTitle: "Create the admin account", setupHint: "The setup token is printed in the server's log on its first start.",
-    setupToken: "Setup token", setupSubmit: "Create account", passwordHint: "At least 8 characters",
+    title: "Sign in", username: "User name", submit: "Sign in with authentik", invalid: "Sign-in failed. Check your account with the administrator."
   },
   library: {
     search: "Search title, author, narrator, series", empty: "No books yet", emptyHint: "Add books from torrents or files, or put M4B files into the server's library folder.",
@@ -64,14 +62,17 @@ const en = {
     incoming: "Arriving from {{from}}", clearFinished: "Clear finished", open: "Open",
   },
   account: {
-    devices: "Signed-in devices", thisDevice: "this device", signOut: "Sign out", revoke: "Sign out device", password: "Change password",
-    currentPassword: "Current password", newPassword: "New password", changed: "Password changed", lastSeen: "Last seen {{when}}",
+    logoutFailed: "Could not sign out. Your session may still be active. Please try again.",
+    devices: "Signed-in devices", thisDevice: "this device", signOut: "Sign out", revoke: "Sign out device",
+    pair: "Connect a device", generateCode: "Get a code", pairHint: "Enter the code on your phone or watch within 5 minutes. Never share it.",
+    lastSeen: "Last seen {{when}}",
     kind: { PHONE: "Phone", WATCH: "Watch", WEB: "Browser" },
     admin: "Administrator", user: "Listener", profile: "Profile",
   },
   admin: {
+    revokeAll: "Sign out all devices", revokeConfirm: "End all sessions for {{name}}, including phones and watches?",
     subtitle: "Users, conversion, torrents and watch copies.",
-    users: "Users", newUser: "New user", isAdmin: "Admin", resetPassword: "Set password", settings: "Conversion and torrents",
+    users: "Users", newUser: "New user", isAdmin: "Admin", settings: "Conversion and torrents",
     bitrate: "AAC bitrate, kbps", mono: "Convert to mono", parallel: "Conversions at once", uploadLimit: "Torrent upload limit, KiB/s (0 = none)",
     port: "Torrent port (after restart)", cacheLimit: "Watch copies cache, MiB", rescan: "Rescan library folder",
     rescanned: "Added {{added}}, moved {{relinked}}, missing {{missing}}", saved: "Saved",
@@ -100,11 +101,9 @@ const ru: typeof en = {
     error: "Что-то пошло не так", more: "Ещё", add: "Добавить", yes: "Да", no: "Нет", edit: "Изменить", download: "Скачать",
   },
   login: {
+    confirmation: "Подтверждение владельца", owner: "Только при первом входе. Введи BOOKSOUND_ADMIN_CONFIRMATION из настроек сервера.",
     tagline: "Ваши аудиокниги на всех устройствах",
-    title: "Вход", username: "Имя пользователя", password: "Пароль", submit: "Войти",
-    invalid: "Неверное имя или пароль", locked: "Слишком много попыток. Попробуйте позже.",
-    setupTitle: "Создание администратора", setupHint: "Токен настройки печатается в лог сервера при первом запуске.",
-    setupToken: "Токен настройки", setupSubmit: "Создать аккаунт", passwordHint: "Не меньше 8 символов",
+    title: "Вход", username: "Имя пользователя", submit: "Войти через authentik", invalid: "Войти не удалось. Уточните у администратора, привязан ли аккаунт."
   },
   library: {
     search: "Поиск по названию, автору, чтецу, серии", empty: "Книг пока нет", emptyHint: "Добавьте книги из торрентов или файлов, или положите M4B в папку библиотеки сервера.",
@@ -150,14 +149,17 @@ const ru: typeof en = {
     incoming: "Загружается с {{from}}", clearFinished: "Очистить завершённые", open: "Открыть",
   },
   account: {
-    devices: "Устройства", thisDevice: "это устройство", signOut: "Выйти", revoke: "Отключить устройство", password: "Сменить пароль",
-    currentPassword: "Текущий пароль", newPassword: "Новый пароль", changed: "Пароль изменён", lastSeen: "Был(о) в сети {{when}}",
+    logoutFailed: "Не удалось выйти. Сессия может оставаться активной. Повтори попытку.",
+    devices: "Устройства", thisDevice: "это устройство", signOut: "Выйти", revoke: "Отключить устройство",
+    pair: "Подключить устройство", generateCode: "Получить код", pairHint: "Введите код на телефоне или часах в течение 5 минут. Никому его не сообщайте.",
+    lastSeen: "Был(о) в сети {{when}}",
     kind: { PHONE: "Телефон", WATCH: "Часы", WEB: "Браузер" },
     admin: "Администратор", user: "Слушатель", profile: "Профиль",
   },
   admin: {
+    revokeAll: "Завершить все сеансы", revokeConfirm: "Завершить все сеансы пользователя {{name}}, включая телефоны и часы?",
     subtitle: "Пользователи, конвертация, торренты и копии для часов.",
-    users: "Пользователи", newUser: "Новый пользователь", isAdmin: "Админ", resetPassword: "Задать пароль", settings: "Конвертация и торренты",
+    users: "Пользователи", newUser: "Новый пользователь", isAdmin: "Админ", settings: "Конвертация и торренты",
     bitrate: "Битрейт AAC, кбит/с", mono: "Конвертировать в моно", parallel: "Конвертаций одновременно", uploadLimit: "Лимит отдачи торрентов, КиБ/с (0 — без лимита)",
     port: "Порт торрентов (после перезапуска)", cacheLimit: "Кэш копий для часов, МиБ", rescan: "Пересканировать папку библиотеки",
     rescanned: "Добавлено {{added}}, перемещено {{relinked}}, пропало {{missing}}", saved: "Сохранено",

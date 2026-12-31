@@ -101,27 +101,26 @@ fun ServerScreen(container: WatchContainer) {
     // Signing in on the watch itself.
     var form by rememberSaveable { mutableStateOf(false) }
     var url by rememberSaveable { mutableStateOf("") }
-    var user by rememberSaveable { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
     var signingIn by remember { mutableStateOf(false) }
     var signInError by remember { mutableStateOf<String?>(null) }
-    val wrongPassword = stringResource(R.string.server_wrong_password)
+    val wrongCode = stringResource(R.string.server_wrong_code)
     val tooManyAttempts = stringResource(R.string.server_too_many_attempts)
     val unreachable = stringResource(R.string.server_unreachable)
     val signIn: () -> Unit = {
-        if (!signingIn && url.isNotBlank() && user.isNotBlank() && password.isNotEmpty()) {
+        if (!signingIn && url.isNotBlank() && code.isNotEmpty()) {
             scope.launch {
                 signingIn = true
                 signInError = null
                 try {
-                    server.signIn(url, user, password)
-                    password = ""
+                    server.signIn(url, code)
+                    code = ""
                     form = false
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: ServerException) {
                     signInError = when (e.code) {
-                        ErrorCodes.INVALID_CREDENTIALS -> wrongPassword
+                        ErrorCodes.INVALID_CREDENTIALS -> wrongCode
                         ErrorCodes.TOO_MANY_ATTEMPTS -> tooManyAttempts
                         else -> e.message
                     }
@@ -148,15 +147,14 @@ fun ServerScreen(container: WatchContainer) {
             item { ListHeader { Text(stringResource(R.string.server_title)) } }
             if (account == null && form) {
                 item { Field(url, { url = it }, stringResource(R.string.server_address), KeyboardType.Uri, ImeAction.Next) }
-                item { Field(user, { user = it }, stringResource(R.string.server_user), KeyboardType.Text, ImeAction.Next) }
-                item { Field(password, { password = it }, stringResource(R.string.server_password), KeyboardType.Password, ImeAction.Done, secret = true, onDone = signIn) }
+                item { Field(code, { code = it }, stringResource(R.string.server_code), KeyboardType.Password, ImeAction.Done, secret = true, onDone = signIn) }
                 signInError?.let { message ->
                     item { Note(message) }
                 }
                 item {
                     Button(
                         onClick = signIn,
-                        enabled = !signingIn && url.isNotBlank() && user.isNotBlank() && password.isNotEmpty(),
+                        enabled = !signingIn && url.isNotBlank() && code.isNotEmpty(),
                         modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                         icon = { Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null) },
                         label = { Text(stringResource(if (signingIn) R.string.server_signing_in else R.string.server_sign_in)) },
